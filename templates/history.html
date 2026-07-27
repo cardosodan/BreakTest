@@ -1,0 +1,447 @@
+{% extends 'base.html' %}
+
+{% block title %}Breaktest-Histórico{% endblock %}
+
+{% block content %}
+
+<div class="animate-fade-in">
+
+    <div class="mb-2">
+
+        <h2 style="color: var(--texto-primario); font-size: 1.5rem; margin-bottom: 0.5rem;">Histórico de Testes</h2>
+
+        <p style="color: var(--texto-secundario);">Visualize e gerencie todos os ensaios realizados</p>
+
+    </div>
+
+
+
+    <div class="card">
+
+        <div class="card-header">
+
+            <div>
+
+                <h3 class="card-title">Ensaios Registrados</h3>
+
+                <p class="card-subtitle"><span id="totalCount">0</span> ensaios no histórico</p>
+
+            </div>
+
+            <button class="btn btn-danger btn-sm" onclick="deleteAll()">
+
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+
+                    <polyline points="3 6 5 6 21 6"/>
+
+                    <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
+
+                </svg>
+
+                Apagar Todos
+
+            </button>
+
+        </div>
+
+
+
+        <div id="historyList">
+
+            <p style="text-align: center; color: var(--texto-secundario); padding: 3rem;">Nenhum ensaio registrado</p>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+
+<div class="modal-overlay" id="viewModal">
+
+    <div class="modal-content" style="max-width: 500px;">
+
+        <div class="modal-header">
+
+            <h3 id="viewTitle">Detalhes do Ensaio</h3>
+
+        </div>
+
+        <div class="modal-body" id="viewBody">
+
+            </div>
+
+        <div class="modal-footer">
+
+            <button class="btn btn-primary" onclick="closeViewModal()">Fechar</button>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+
+<div class="modal-overlay" id="deleteModal">
+
+    <div class="modal-content">
+
+        <div class="modal-header">
+
+            <h3>Confirmar Exclusão</h3>
+
+        </div>
+
+        <div class="modal-body">
+
+            Tem certeza que deseja excluir o ensaio <strong id="deleteId"></strong>?<br>
+
+            Esta ação não pode ser desfeita.
+
+        </div>
+
+        <div class="modal-footer">
+
+            <button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>
+
+            <button class="btn btn-danger" onclick="confirmDelete()">Excluir</button>
+
+        </div>
+
+    </div>
+
+</div>
+
+{% endblock %}
+
+
+
+{% block scripts %}
+
+<script>
+
+let allTests = [];
+
+let testToDelete = null;
+
+
+
+function loadHistory() {
+
+    fetch('/api/tests')
+
+    .then(r => r.json())
+
+    .then(tests => {
+
+        allTests = tests;
+
+        document.getElementById('totalCount').textContent = tests.length;
+
+        renderHistory(tests);
+
+    });
+
+}
+
+
+
+function renderHistory(tests) {
+
+    const container = document.getElementById('historyList');
+
+
+
+    if (tests.length === 0) {
+
+        container.innerHTML = '<p style="text-align: center; color: var(--texto-secundario); padding: 3rem;">Nenhum ensaio registrado</p>';
+
+        return;
+
+    }
+
+
+
+    container.innerHTML = tests.map(t => {
+
+        const date = new Date(t.created_at).toLocaleString('pt-BR');
+
+        const duration = t.end_time && t.start_time
+
+            ? Math.floor((new Date(t.end_time) - new Date(t.start_time))/1000)
+
+            : 0;
+
+        const durationStr = duration > 0
+
+            ? `${Math.floor(duration/3600)}h ${Math.floor((duration%3600)/60)}m ${duration%60}s`
+
+            : '-';
+
+
+
+        return `
+
+            <div class="history-card">
+
+                <div class="history-info">
+
+                    <div style="color: var(--texto-secundario); font-size: 0.875rem; margin-bottom: 0.25rem;">${date}</div>
+
+                    <h4 style="color: var(--amarelo); font-size: 1.5rem; margin-bottom: 0.25rem;">${t.cycles || 0} ciclos</h4>
+
+                    <p style="color: var(--texto-secundario); font-size: 0.875rem;">
+
+                        ${t.modelo} • Lote: ${t.lote}<br>
+
+                        Duração: ${durationStr}
+
+                    </p>
+
+                </div>
+
+                <div class="history-actions">
+
+                    <button class="btn btn-sm btn-secondary" onclick="viewTest(${t.id})">
+
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+
+                            <circle cx="12" cy="12" r="3"/>
+
+                        </svg>
+
+                    </button>
+
+                    <button class="btn btn-sm btn-danger" onclick="showDeleteModal(${t.id})">
+
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+
+                            <polyline points="3 6 5 6 21 6"/>
+
+                            <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
+
+                        </svg>
+
+                    </button>
+
+                </div>
+
+            </div>
+
+        `;
+
+    }).join('');
+
+}
+
+
+
+// Funções para Visualização de Detalhes
+
+function viewTest(id) {
+
+    const test = allTests.find(t => t.id === id);
+
+    if (!test) return;
+
+
+
+    const date = new Date(test.created_at).toLocaleString('pt-BR');
+
+    const end = test.end_time ? new Date(test.end_time).toLocaleString('pt-BR') : 'Não finalizado';
+
+   
+
+    // Cálculo de duração
+
+    const duration = test.end_time && test.start_time
+
+        ? Math.floor((new Date(test.end_time) - new Date(test.start_time))/1000)
+
+        : 0;
+
+    const durationStr = duration > 0
+
+        ? `${Math.floor(duration/3600)}h ${Math.floor((duration%3600)/60)}m ${duration%60}s`
+
+        : 'N/A';
+
+
+
+    document.getElementById('viewTitle').textContent = `Ensaio #${test.id}`;
+
+   
+
+    document.getElementById('viewBody').innerHTML = `
+
+        <div style="display: grid; gap: 1rem;">
+
+            <div style="background: rgba(255,255,255,0.05); padding: 1rem; border-radius: 8px; border-left: 4px solid var(--amarelo);">
+
+                <div style="color: var(--texto-secundario); font-size: 0.75rem; text-transform: uppercase;">Resultado Final</div>
+
+                <div style="font-size: 1.5rem; color: var(--amarelo); font-weight: bold;">${test.cycles || 0} Ciclos</div>
+
+            </div>
+
+           
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+
+                <div>
+
+                    <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem;">Modelo</label>
+
+                    <div style="color: var(--texto-primario);">${test.modelo}</div>
+
+                </div>
+
+                <div>
+
+                    <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem;">Lote</label>
+
+                    <div style="color: var(--texto-primario);">${test.lote}</div>
+
+                </div>
+
+            </div>
+
+
+
+            <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
+
+                <div style="margin-bottom: 0.5rem;">
+
+                    <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem;">Início</label>
+
+                    <div style="color: var(--texto-primario); font-size: 0.9rem;">${date}</div>
+
+                </div>
+
+                <div style="margin-bottom: 0.5rem;">
+
+                    <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem;">Término</label>
+
+                    <div style="color: var(--texto-primario); font-size: 0.9rem;">${end}</div>
+
+                </div>
+
+                <div>
+
+                    <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem;">Tempo de Operação</label>
+
+                    <div style="color: var(--texto-primario); font-size: 0.9rem;">${durationStr}</div>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    `;
+
+
+
+    document.getElementById('viewModal').classList.add('active');
+
+}
+
+
+
+function closeViewModal() {
+
+    document.getElementById('viewModal').classList.remove('active');
+
+}
+
+
+
+// Funções para Exclusão
+
+function showDeleteModal(id) {
+
+    testToDelete = id;
+
+    document.getElementById('deleteId').textContent = '#' + id;
+
+    document.getElementById('deleteModal').classList.add('active');
+
+}
+
+
+
+function closeModal() {
+
+    document.getElementById('deleteModal').classList.remove('active');
+
+    testToDelete = null;
+
+}
+
+
+
+function confirmDelete() {
+
+    if (!testToDelete) return;
+
+
+
+    fetch(`/api/test/${testToDelete}`, {method: 'DELETE'})
+
+    .then(r => r.json())
+
+    .then(data => {
+
+        if (data.success) {
+
+            loadHistory();
+
+        }
+
+        closeModal();
+
+    });
+
+}
+
+
+
+function deleteAll() {
+
+    if (!confirm('ATENÇÃO: Isso apagará TODOS os ensaios. Deseja continuar?')) return;
+
+
+
+    Promise.all(allTests.map(t => fetch(`/api/test/${t.id}`, {method: 'DELETE'})))
+
+    .then(() => loadHistory());
+
+}
+
+
+
+// Fechar modais ao clicar fora
+
+window.addEventListener('click', function(e) {
+
+    if (e.target.classList.contains('modal-overlay')) {
+
+        closeModal();
+
+        closeViewModal();
+
+    }
+
+});
+
+
+
+loadHistory();
+
+</script>
+
+{% endblock %}

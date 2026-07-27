@@ -1,0 +1,316 @@
+{% extends 'base.html' %}
+{% block title %}Breaktest-Estatísticas{% endblock %}
+{% block content %}
+<div class="animate-fade-in">
+    <div class="mb-2">
+        <h2 style="color: var(--texto-primario); font-size: 1.5rem; margin-bottom: 0.5rem;">Análise Estatística</h2>
+        <p style="color: var(--texto-secundario);">Dados estatísticos dos ensaios realizados conforme parâmetros normativos</p>
+    </div>
+
+    <div class="grid-4" id="statsGrid">
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Média</span>
+                <div class="stat-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="20" x2="18" y2="10"/>
+                        <line x1="12" y1="20" x2="12" y2="4"/>
+                        <line x1="6" y1="20" x2="6" y2="14"/>
+                    </svg>
+                </div>
+            </div>
+            <div class="stat-value" id="statMedia">-</div>
+            <div class="stat-unit">ciclos</div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Mediana</span>
+                <div class="stat-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M3 3v18h18"/>
+                    </svg>
+                </div>
+            </div>
+            <div class="stat-value" id="statMediana">-</div>
+            <div class="stat-unit">ciclos</div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Desvio Padrão</span>
+                <div class="stat-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M2 12h20M2 12l5-5m-5 5l5 5"/>
+                    </svg>
+                </div>
+            </div>
+            <div class="stat-value" id="statDesvio">-</div>
+            <div class="stat-unit">ciclos</div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Variância</span>
+                <div class="stat-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M3 3v18h18"/>
+                        <path d="M18.7 8l-5.1 5.2-2.8-2.7L7 14.3"/>
+                    </svg>
+                </div>
+            </div>
+            <div class="stat-value" id="statVariancia">-</div>
+            <div class="stat-unit">ciclos²</div>
+        </div>
+    </div>
+
+    <div class="grid-3" style="margin-top: 1.5rem;">
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Moda</span>
+            </div>
+            <div class="stat-value" id="statModa">-</div>
+            <div class="stat-unit">valor mais frequente</div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Mínimo</span>
+            </div>
+            <div class="stat-value" id="statMin">-</div>
+            <div class="stat-unit">ciclos</div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-header">
+                <span class="stat-title">Máximo</span>
+            </div>
+            <div class="stat-value" id="statMax">-</div>
+            <div class="stat-unit">ciclos</div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">Últimos 10 Testes</h3>
+        </div>
+        <div class="chart-container chart-container--responsive" id="chartCiclosWrap">
+            <canvas id="chartCiclos" role="img" aria-label="Gráfico de ciclos dos últimos testes"></canvas>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Resumo da Amostra</h3>
+        </div>
+        <p style="color: var(--texto-secundario);">Total de <span id="totalEnsaios">0</span> ensaios registrados</p>
+
+        <div class="table-container" style="margin-top: 1.5rem;">
+            <table class="data-table" id="tabelaResumo">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Modelo</th>
+                        <th>Lote</th>
+                        <th>Ciclos</th>
+                        <th>Status</th>
+                        <th>Data</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td colspan="6" style="text-align:center;color:var(--texto-secundario)">Nenhum dado disponível</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="export-actions" style="margin-top: 1.5rem;">
+            <button class="btn btn-primary" onclick="downloadReport('pdf')">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+                </svg>
+                Exportar PDF
+            </button>
+            <button class="btn btn-secondary" onclick="downloadReport('png')">
+                Exportar PNG
+            </button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function statusLabelPt(status) {
+    if (status === 'stopped') return 'Finalizado';
+    return status || '-';
+}
+
+function sizeChartCanvas() {
+    const canvas = document.getElementById('chartCiclos');
+    const wrap = document.getElementById('chartCiclosWrap');
+    if (!canvas || !wrap) return;
+    const w = Math.floor(Math.max(260, Math.min(920, wrap.getBoundingClientRect().width - 8)));
+    const h = Math.floor(Math.max(200, Math.min(360, Math.round(w * 0.38))));
+    canvas.width = w;
+    canvas.height = h;
+}
+
+let _testsForChart = [];
+
+let _chartResizeTimer;
+
+window.addEventListener('resize', function() {
+    clearTimeout(_chartResizeTimer);
+    _chartResizeTimer = setTimeout(function() {
+        if (_testsForChart.length) drawChart(_testsForChart);
+    }, 150);
+});
+
+function loadData() {
+    fetch('/api/tests')
+    .then(r => r.json())
+    .then(tests => {
+        const finished = tests.filter(t => ['completed','stopped','failed'].includes(t.status));
+        updateStats(finished);
+        // Tabela: todos os ensaios (incl. em execução) para não “sumirem” ao reabrir o site
+        const byDate = [...tests].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        updateTable(byDate);
+        _testsForChart = finished.length ? finished : tests;
+        drawChart(_testsForChart);
+    });
+}
+
+function updateStats(tests) {
+    document.getElementById('totalEnsaios').textContent = tests.length;
+
+    if (tests.length === 0) return;
+
+    const cycles = tests.map(t => t.cycles || 0);
+    const sum = cycles.reduce((a,b) => a+b, 0);
+    const mean = sum / cycles.length;
+
+    // Mediana
+    const sorted = [...cycles].sort((a,b) => a-b);
+    const median = cycles.length % 2 === 0 
+        ? (sorted[cycles.length/2 - 1] + sorted[cycles.length/2]) / 2
+        : sorted[Math.floor(cycles.length/2)];
+
+    // Desvio e variância
+    const variance = cycles.reduce((sum, x) => sum + Math.pow(x - mean, 2), 0) / (cycles.length - 1 || 1);
+    const stdDev = Math.sqrt(variance);
+
+    // Moda
+    const frequency = {};
+    cycles.forEach(x => frequency[x] = (frequency[x] || 0) + 1);
+    const mode = Object.keys(frequency).reduce((a,b) => frequency[a] > frequency[b] ? a : b);
+
+    document.getElementById('statMedia').textContent = mean.toFixed(2).replace('.', ',');
+    document.getElementById('statMediana').textContent = Math.round(median);
+    document.getElementById('statDesvio').textContent = stdDev.toFixed(1).replace('.', ',');
+    document.getElementById('statVariancia').textContent = Math.round(variance).toLocaleString('pt-BR');
+    document.getElementById('statModa').textContent = mode;
+    document.getElementById('statMin').textContent = Math.min(...cycles);
+    document.getElementById('statMax').textContent = Math.max(...cycles);
+}
+
+function updateTable(tests) {
+    const tbody = document.querySelector('#tabelaResumo tbody');
+    if (tests.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--texto-secundario)">Nenhum dado disponível</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = tests.slice(0, 10).map(t => {
+        const badge = t.status === 'completed' ? 'success'
+            : t.status === 'failed' ? 'danger'
+            : t.status === 'running' ? 'info'
+            : 'warning';
+        return `
+        <tr>
+            <td>${t.id}</td>
+            <td>${t.modelo}</td>
+            <td>${t.lote}</td>
+            <td style="color: var(--amarelo); font-weight: 600;">${t.cycles || 0}</td>
+            <td><span class="badge badge-${badge}">${statusLabelPt(t.status)}</span></td>
+            <td>${new Date(t.created_at).toLocaleDateString('pt-BR')}</td>
+        </tr>`;
+    }).join('');
+}
+
+function drawChart(tests) {
+    const canvas = document.getElementById('chartCiclos');
+    sizeChartCanvas();
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (tests.length === 0) {
+        ctx.fillStyle = '#5c6270';
+        ctx.font = '14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Nenhum dado para exibir', canvas.width/2, canvas.height/2);
+        return;
+    }
+
+    const data = tests.slice(-10);
+    const maxVal = Math.max(...data.map(t => t.cycles || 0)) || 1;
+    const barWidth = (canvas.width - 100) / data.length;
+    const scale = (canvas.height - 80) / maxVal;
+
+    // Eixos
+    ctx.strokeStyle = '#3a3f4b';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(50, 20);
+    ctx.lineTo(50, canvas.height - 40);
+    ctx.lineTo(canvas.width - 20, canvas.height - 40);
+    ctx.stroke();
+
+    // Barras
+    data.forEach((test, i) => {
+        const val = test.cycles || 0;
+        const height = val * scale;
+        const x = 60 + i * barWidth;
+        const y = canvas.height - 40 - height;
+
+        ctx.fillStyle = test.status === 'failed' ? '#e74c3c'
+            : test.status === 'running' ? '#104378'
+            : '#eeba2b';
+        ctx.fillRect(x, y, barWidth - 10, height);
+
+        // Label
+        ctx.fillStyle = '#8b92a8';
+        ctx.font = canvas.width < 420 ? '9px sans-serif' : '11px sans-serif';
+        ctx.save();
+        ctx.translate(x + barWidth/2, canvas.height - 20);
+        ctx.rotate(-Math.PI/6);
+        ctx.fillText(`Teste ${test.id}`, 0, 0);
+        ctx.restore();
+    });
+}
+
+function downloadReport(format) {
+    fetch(`/api/report/${format}`)
+        .then(async r => {
+            const ct = r.headers.get('content-type') || '';
+            if (r.ok && (ct.includes('application/pdf') || ct.includes('image/png') || ct.includes('octet-stream'))) {
+                const blob = await r.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `relatorio.${format === 'pdf' ? 'pdf' : 'png'}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                return;
+            }
+            const j = await r.json().catch(() => ({}));
+            const msg = j.install ? `${j.error}\n\nNo terminal (na pasta do projeto):\n${j.install}` : (j.error || 'Erro ao gerar relatorio');
+            alert(msg);
+        })
+        .catch(() => alert('Nao foi possivel gerar o relatorio.'));
+}
+
+loadData();
+</script>
+{% endblock %}

@@ -1,0 +1,211 @@
+{% extends 'base.html' %}
+{% block title %}Breaktest-Início{% endblock %}
+{% block content %}
+<div class="animate-fade-in">
+    <div class="mb-2">
+        <h2 style="color: var(--texto-primario); font-size: 1.5rem; margin-bottom: 0.5rem;">Ensaio em Execução</h2>
+        <p style="color: var(--texto-secundario);">Monitore os ciclos de operação até a falha do contator</p>
+    </div>
+
+    <div class="card" id="setupPanel">
+        <div class="card-header">
+            <div>
+                <h3 class="card-title">Informações da Contatora</h3>
+                <p class="card-subtitle">Preencha os dados antes de iniciar o ensaio</p>
+            </div>
+        </div>
+
+        <div class="grid-2">
+            <div class="form-group">
+                <label for="modelo">Modelo da Contatora</label>
+                <input type="text" id="modelo" class="form-control" placeholder="Ex: LC1D09">
+            </div>
+            <div class="form-group">
+                <label for="lote">Lote</label>
+                <input type="text" id="lote" class="form-control" placeholder="Ex: LOTE-2024-001">
+            </div>
+        </div>
+
+        <div class="text-center" style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
+            <button id="btnStart" class="btn btn-primary btn-lg btn-start-cta" onclick="startTest()">
+                Iniciar Ensaio
+            </button>
+            <div id="alertBox" class="alert hidden" style="margin-top: 1rem;"></div>
+        </div>
+    </div>
+
+    <div class="card" id="executionPanel" style="display: none;">
+        <div class="text-center" style="margin-bottom: 2rem;">
+            <div style="color: var(--texto-secundario); font-size: 0.875rem; margin-bottom: 0.5rem;">Testando</div>
+            <div style="font-size: 1.25rem; color: var(--amarelo);">
+                <span id="displayModelo">-</span> • Lote: <span id="displayLote">-</span>
+            </div>
+        </div>
+
+        <div class="cycle-display">
+            <div class="cycle-label">Ciclos Registrados</div>
+            <div class="cycle-value" id="cycleCount">0</div>
+            <div class="cycle-unit">ciclos completos</div>
+        </div>
+
+        <div class="info-grid" style="margin-top: 2rem;">
+            <div class="info-item">
+                <span class="info-label">Tempo Decorrido</span>
+                <span class="info-value" id="elapsedTime">00:00:00</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">Status</span>
+                <span class="info-value" style="color: var(--sucesso);" id="statusText">Em Execução</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label" id="releLabel">Estado do Relé</span>
+                <span class="info-value" id="releState">Desligado</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label" id="sensorLabel">Sensor</span>
+                <span class="info-value" id="sensorStatus">Aguardando</span>
+            </div>
+        </div>
+
+        <div class="execution-actions">
+            <button id="btnStop" class="btn btn-danger btn-lg" onclick="stopTest()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                </svg>
+                Parar e Salvar
+            </button>
+            <button id="btnNew" class="btn btn-secondary" onclick="resetTest()" disabled>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+                </svg>
+                Novo Teste
+            </button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Mantendo sua lógica original de script para garantir funcionamento
+let statusInterval;
+let startTime;
+let elapsedInterval;
+
+document.addEventListener('DOMContentLoaded', function() {
+    fetch('/api/test/status')
+        .then(r => r.json())
+        .then(data => {
+            if (!data.running) return;
+            document.getElementById('setupPanel').style.display = 'none';
+            document.getElementById('executionPanel').style.display = 'block';
+            document.getElementById('displayModelo').textContent = data.modelo || '-';
+            document.getElementById('displayLote').textContent = data.lote || '-';
+            
+            if (data.start_time) {
+                const t = new Date(data.start_time);
+                startTime = isNaN(t.getTime()) ? Date.now() : t.getTime();
+            } else {
+                startTime = Date.now();
+            }
+            elapsedInterval = setInterval(updateElapsed, 1000);
+            statusInterval = setInterval(updateStatus, 500);
+            updateStatus();
+            updateElapsed();
+        });
+});
+
+function startTest() {
+    const modelo = document.getElementById('modelo').value.trim();
+    const lote = document.getElementById('lote').value.trim();
+
+    if (!modelo || !lote) {
+        showAlert('Preencha modelo e lote antes de iniciar', 'error');
+        return;
+    }
+
+    fetch('/api/test/start', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({modelo, lote})
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            document.getElementById('setupPanel').style.display = 'none';
+            document.getElementById('executionPanel').style.display = 'block';
+            document.getElementById('displayModelo').textContent = modelo;
+            document.getElementById('displayLote').textContent = lote;
+            startTime = Date.now();
+            elapsedInterval = setInterval(updateElapsed, 1000);
+            statusInterval = setInterval(updateStatus, 500);
+        } else {
+            showAlert(data.error, 'error');
+        }
+    });
+}
+
+// ... (resto das funções stopTest, resetTest, updateStatus, updateElapsed, showAlert permanecem iguais)
+function stopTest() {
+    fetch('/api/test/stop', {method: 'POST'})
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            clearInterval(statusInterval);
+            clearInterval(elapsedInterval);
+            document.getElementById('btnStop').disabled = true;
+            document.getElementById('btnNew').disabled = false;
+            document.getElementById('statusText').textContent = 'Finalizado';
+            document.getElementById('statusText').style.color = 'var(--erro)';
+            showAlert('Teste finalizado e salvo', 'success');
+        }
+    });
+}
+
+function resetTest() {
+    location.reload();
+}
+
+function updateStatus() {
+    fetch('/api/test/status')
+    .then(r => r.json())
+    .then(data => {
+        document.getElementById('cycleCount').textContent = data.current_cycles;
+        document.getElementById('releState').textContent = data.rele_state ? 'Ligado' : 'Desligado';
+        document.getElementById('releState').style.color = data.rele_state ? 'var(--sucesso)' : 'var(--texto-secundario)';
+        
+        if (data.cycle_in_progress) {
+            document.getElementById('sensorStatus').textContent = 'Ciclo em andamento...';
+            document.getElementById('sensorStatus').style.color = 'var(--amarelo)';
+        } else {
+            document.getElementById('sensorStatus').textContent = 'Aguardando';
+            document.getElementById('sensorStatus').style.color = 'var(--texto-secundario)';
+        }
+
+        if (data.failed) {
+            clearInterval(statusInterval);
+            clearInterval(elapsedInterval);
+            document.getElementById('statusText').textContent = 'FALHA DETECTADA';
+            document.getElementById('statusText').style.color = 'var(--erro)';
+            showAlert(data.error, 'error');
+        }
+    });
+}
+
+function updateElapsed() {
+    const elapsed = Math.floor((Date.now() - startTime) / 1000);
+    const hours = Math.floor(elapsed / 3600).toString().padStart(2, '0');
+    const minutes = Math.floor((elapsed % 3600) / 60).toString().padStart(2, '0');
+    const seconds = (elapsed % 60).toString().padStart(2, '0');
+    document.getElementById('elapsedTime').textContent = `${hours}:${minutes}:${seconds}`;
+}
+
+function showAlert(msg, type) {
+    const box = document.getElementById('alertBox');
+    box.textContent = msg;
+    box.className = 'alert alert-' + type;
+    box.classList.remove('hidden');
+    setTimeout(() => box.classList.add('hidden'), 5000);
+}
+</script>
+{% endblock %}

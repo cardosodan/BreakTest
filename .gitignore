@@ -1,0 +1,22 @@
+# Ambiente virtual / dependências
+venv/
+__pycache__/
+*.pyc
+
+# Segredos / configuração local
+.env
+
+# Banco de dados (recriado automaticamente por init_db() na primeira execução)
+*.db
+
+# Cache do matplotlib
+.matplotlib-cache/
+
+# Relatórios gerados em runtime
+static/reports/*
+!static/reports/.gitkeep
+
+# Logs e artefatos de teste local
+*.log
+_test_stdout.log
+_test_stderr.log

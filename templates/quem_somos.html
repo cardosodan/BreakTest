@@ -1,0 +1,117 @@
+{% extends 'base.html' %}
+{% block title %}Breaktest-Quem somos{% endblock %}
+{% block content %}
+<div class="about-page animate-fade-in">
+    <section class="about-hero">
+        <p class="about-hero__eyebrow">Projeto acadêmico de Jig de teste</p>
+        <h1 class="about-hero__title">Quem somos</h1>
+        <p class="about-hero__lead">
+            Somos a equipe por trás do <strong>BreakTest:</strong> <strong>Um Jig de teste</strong> para ensaios destrutivos em contatoras,
+            com registo de ciclos até à falha, estatísticas e relatórios profissionais.
+        </p>
+    </section>
+
+    <section class="about-section">
+        <div class="about-card about-card--accent">
+            <h2 class="about-card__title">O que é o BreakTest?</h2>
+            <p class="about-card__text">
+                O <strong>BreakTest</strong> é uma aplicação web ligada a uma <strong>bancada de teste</strong> que aciona um contator
+                em ciclos repetidos (ligar / desligar) até se observar falha ou fim do ensaio. O site regista <strong>modelo</strong>,
+                <strong>lote</strong>, <strong>ciclos</strong> e <strong>estado</strong> de cada ensaio, permite consultar o histórico
+                e exportar <strong>relatórios em PDF ou PNG</strong> com gráficos e tabelas para análise.
+            </p>
+            <p class="about-card__text about-card__text--muted">
+                O nome remete ao ensaio até à ruptura ou limite operacional do dispositivo — sempre com registo rigoroso dos dados.
+            </p>
+        </div>
+    </section>
+
+    <section class="about-section">
+        <h2 class="about-section__heading">Como funciona</h2>
+        <p class="about-section__intro">Fluxo resumido, da preparação do ensaio à análise dos resultados.</p>
+        <ol class="about-steps">
+            <li class="about-step">
+                <span class="about-step__num">1</span>
+                <div>
+                    <h3 class="about-step__title">Configuração</h3>
+                    <p>Indica-se o modelo da contatora e o lote. O sistema fica pronto para arrancar o ensaio na bancada.</p>
+                </div>
+            </li>
+            <li class="about-step">
+                <span class="about-step__num">2</span>
+                <div>
+                    <h3 class="about-step__title">Execução</h3>
+                    <p>Durante o teste, os <strong>ciclos</strong> são contados em tempo real; o operador pode parar e gravar o ensaio quando for adequado.</p>
+                </div>
+            </li>
+            <li class="about-step">
+                <span class="about-step__num">3</span>
+                <div>
+                    <h3 class="about-step__title">Hardware</h3>
+                    <p>Em ambiente com Raspberry Pi, o hardware pode comandar o relé e ler sensores; o estado sincroniza-se com a base de dados do site.</p>
+                </div>
+            </li>
+            <li class="about-step">
+                <span class="about-step__num">4</span>
+                <div>
+                    <h3 class="about-step__title">Análise</h3>
+                    <p>Na área de <strong>Estatísticas</strong> calculam-se média, mediana, desvio padrão e mais; exportam-se relatórios para arquivo ou apresentação.</p>
+                </div>
+            </li>
+        </ol>
+    </section>
+
+    <section class="about-section">
+        <div class="about-card about-card--location">
+            <div class="about-location__icon" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/>
+                    <circle cx="12" cy="10" r="3"/>
+                </svg>
+            </div>
+            <h2 class="about-card__title">De onde somos</h2>
+            <p class="about-card__text">
+                Este projeto nasce no âmbito de formação em <strong>Mecatrônica</strong>,
+                em <strong>Fundação Matias Machline</strong>, em <strong>Manaus-AM</strong>, Brasil.
+            </p>
+            <p class="about-card__text about-card__text--muted">
+                O jig de teste e o software foram desenvolvidos visando os produtores de contatoras.
+            </p>
+        </div>
+    </section>
+
+    <section class="about-section">
+        <h2 class="about-section__heading">Integrantes</h2>
+        <p class="about-section__intro">Quem construiu e mantém o BreakTest nesta edição do projeto.</p>
+        
+        <div class="about-team">
+            <article class="about-person">
+                <h3 class="about-person__name">João Guilherme Oliveira Lima de Carvalho</h3>
+                <p class="about-person__role">Hardware, Slides e documentação</p>
+            </article>
+            
+            <article class="about-person">
+                <h3 class="about-person__name">Daniel Graça Cardoso</h3>
+                <p class="about-person__role">Hardware, Software, sensores e integração com Raspberry Pi</p>
+            </article>
+            
+            <article class="about-person">
+                <h3 class="about-person__name">Guilherme da Silva Ribas</h3>
+                <p class="about-person__role">Testes, documentação e apresentação</p>
+            </article>
+        </div>
+    </section>
+
+    <section class="about-section">
+        <div class="about-orientador">
+            <div class="about-orientador__badge">Orientação</div>
+            <h2 class="about-orientador__title">Professor orientador</h2>
+            <p class="about-orientador__name">Emersom Leão Brito do Nascimento</p>
+            <p class="about-orientador__meta">Prof. Esp. em Engenharia Elétrica</p>
+            <p class="about-orientador__thanks">
+                Agradecemos o acompanhamento técnico e pedagógico ao longo do desenvolvimento do BreakTest.
+            </p>
+        </div>
+    </section>
+</div>
+{% endblock %}

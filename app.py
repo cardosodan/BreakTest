@@ -1,0 +1,2041 @@
+from flask import Flask, render_template, request, jsonify, send_file
+
+import sqlite3
+
+import datetime
+
+import os
+
+from threading import Thread, Lock
+
+import time
+
+import random
+
+
+
+# Cache matplotlib num diretório do projeto (evita erro de permissão em ~/.matplotlib no Windows)
+
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+_MPL_DIR = os.path.join(_APP_DIR, '.matplotlib-cache')
+
+os.makedirs(_MPL_DIR, exist_ok=True)
+
+os.environ.setdefault('MPLCONFIGDIR', _MPL_DIR)
+
+
+
+REPORT_IMPORT_ERROR = ''
+
+try:
+
+    import matplotlib
+
+    matplotlib.use('Agg')
+
+    import matplotlib.pyplot as plt
+
+    from reportlab.lib import colors
+
+    from reportlab.lib.pagesizes import A4
+
+    from reportlab.lib.units import cm
+
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage, PageBreak
+
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+    REPORTS_AVAILABLE = True
+
+except Exception as e:
+
+    REPORTS_AVAILABLE = False
+
+    REPORT_IMPORT_ERROR = str(e)
+
+    cm = None  # type: ignore
+
+    plt = None  # type: ignore
+
+
+
+app = Flask(__name__)
+
+
+
+# Sempre o mesmo ficheiro SQLite junto a app.py (evita vários .db ao mudar o cwd)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+DATABASE = os.path.join(BASE_DIR, 'contatora_tests.db')
+
+REPORTS_DIR = os.path.join(BASE_DIR, 'static', 'reports')
+
+_REPORT_LOGO_CANDIDATES = (
+
+    os.path.join(BASE_DIR, 'static', 'img', 'logo_texto (3).png'),
+
+    os.path.join(BASE_DIR, 'static', 'img', 'logo_texto.png'),
+
+    os.path.join(BASE_DIR, 'static', 'img', 'logo.png'),
+
+)
+
+
+
+
+
+def _report_logo_path():
+
+    """Logo preferida para PDF/PNG (texto + ícone), com fallback."""
+
+    for p in _REPORT_LOGO_CANDIDATES:
+
+        if os.path.isfile(p):
+
+            return p
+
+    return None
+
+
+
+
+
+def _env_truthy(name, default=True):
+
+    """Lê variável de ambiente: vazia = default; 1/true/yes/on/sim = True; resto = False."""
+
+    v = os.environ.get(name)
+
+    if v is None or v.strip() == '':
+
+        return default
+
+    return v.strip().lower() in ('1', 'true', 'yes', 'on', 'sim')
+
+
+
+
+
+# False (padrão): ciclos vêm só da Raspberry — o site regista início/fim na DB e lê ciclos da mesma base.
+
+# True: ativar só para desenvolvimento no PC sem hardware — export CONTATORA_BUILTIN_CYCLE=1
+
+USE_BUILTIN_CYCLE = _env_truthy('CONTATORA_BUILTIN_CYCLE', False)
+
+
+
+# Estado do hardware
+
+test_status = {
+
+    'running': False,
+
+    'current_cycles': 0,
+
+    'modelo': '',
+
+    'lote': '',
+
+    'test_id': None,
+
+    'start_time': None,
+
+    'error': None,
+
+    'failed': False,
+
+    'rele_state': False,  # False = desligado, True = ligado
+
+    'cycle_in_progress': False  # Ciclo iniciado mas não completado
+
+}
+
+
+
+status_lock = Lock()
+
+
+
+def init_db():
+
+    conn = sqlite3.connect(DATABASE)
+
+    c = conn.cursor()
+
+    c.execute("""
+
+        CREATE TABLE IF NOT EXISTS tests (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            modelo TEXT NOT NULL,
+
+            lote TEXT NOT NULL,
+
+            cycles INTEGER DEFAULT 0,
+
+            status TEXT DEFAULT 'pending',
+
+            start_time TIMESTAMP,
+
+            end_time TIMESTAMP,
+
+            failed_at INTEGER,
+
+            error_message TEXT,
+
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+        )
+
+    """)
+
+    c.execute("""
+
+        CREATE TABLE IF NOT EXISTS readings (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            test_id INTEGER,
+
+            cycle_number INTEGER,
+
+            rele_state TEXT,
+
+            sensor_fechado BOOLEAN,
+
+            sensor_aberto BOOLEAN,
+
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY (test_id) REFERENCES tests(id)
+
+        )
+
+    """)
+
+    conn.commit()
+
+    conn.close()
+
+
+# Roda sempre que o módulo é importado (não só via "python app.py") - necessário pra
+# servidores WSGI de produção (gunicorn etc.) que importam `app` direto, sem passar
+# pelo bloco "if __name__ == '__main__'".
+init_db()
+
+os.makedirs(REPORTS_DIR, exist_ok=True)
+
+os.makedirs(os.path.join(BASE_DIR, 'static', 'img'), exist_ok=True)
+
+
+
+def get_db():
+
+    conn = sqlite3.connect(DATABASE)
+
+    conn.row_factory = sqlite3.Row
+
+    return conn
+
+
+
+
+
+def _format_dt(val):
+
+    if val is None:
+
+        return '-'
+
+    if isinstance(val, datetime.datetime):
+
+        return val.strftime('%d/%m/%Y %H:%M')
+
+    s = str(val).strip()
+
+    if not s:
+
+        return '-'
+
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M:%S.%f'):
+
+        try:
+
+            return datetime.datetime.strptime(s[:26], fmt).strftime('%d/%m/%Y %H:%M')
+
+        except ValueError:
+
+            continue
+
+    try:
+
+        return datetime.datetime.fromisoformat(s.replace('Z', '+00:00')).strftime('%d/%m/%Y %H:%M')
+
+    except ValueError:
+
+        return s[:16] if len(s) > 16 else s
+
+
+
+
+
+def _status_label_pt(status):
+
+    """Rótulo em português para relatórios e exportação (valor interno mantém-se na API)."""
+
+    if not status:
+
+        return ''
+
+    s = str(status).strip().lower()
+
+    if s == 'stopped':
+
+        return 'Finalizado'
+
+    return str(status)
+
+
+
+
+
+def compute_descriptive_stats(tests):
+
+    """Mesma lógica da página Estatísticas (ensaios concluídos)."""
+
+    cycles = [t['cycles'] or 0 for t in tests]
+
+    if not cycles:
+
+        return None
+
+    n = len(cycles)
+
+    mean = sum(cycles) / n
+
+    sorted_c = sorted(cycles)
+
+    if n % 2 == 0:
+
+        median = (sorted_c[n // 2 - 1] + sorted_c[n // 2]) / 2
+
+    else:
+
+        median = sorted_c[n // 2]
+
+    variance = sum((x - mean) ** 2 for x in cycles) / (n - 1) if n > 1 else 0.0
+
+    std = variance ** 0.5
+
+    freq = {}
+
+    for x in cycles:
+
+        freq[x] = freq.get(x, 0) + 1
+
+    mode = max(freq.keys(), key=lambda k: freq[k])
+
+    return {
+
+        'n': n,
+
+        'mean': mean,
+
+        'median': median,
+
+        'std': std,
+
+        'variance': variance,
+
+        'mode': mode,
+
+        'min': min(cycles),
+
+        'max': max(cycles),
+
+    }
+
+
+
+
+
+def build_by_model_rows(tests):
+
+    modelos = {}
+
+    for t in tests:
+
+        m = t['modelo']
+
+        if m not in modelos:
+
+            modelos[m] = []
+
+        modelos[m].append(t['cycles'] or 0)
+
+    rows = []
+
+    for m in sorted(modelos.keys()):
+
+        vals = modelos[m]
+
+        rows.append([m, str(len(vals)), f'{sum(vals) / len(vals):.2f}'.replace('.', ',')])
+
+    return rows
+
+
+
+
+
+def _reportlab_logo_flowable():
+
+    path = _report_logo_path()
+
+    if not REPORTS_AVAILABLE or not path:
+
+        return None
+
+    try:
+
+        arr = plt.imread(path)
+
+        h, w = arr.shape[0], arr.shape[1]
+
+        tw = 6.0 * cm
+
+        th = tw * (h / float(w))
+
+        max_h = 2.5 * cm
+
+        if th > max_h:
+
+            th = max_h
+
+            tw = th * (w / float(h))
+
+        return RLImage(path, width=tw, height=th)
+
+    except Exception:
+
+        return None
+
+
+
+
+
+def _style_mpl_report_table(tbl, base_fontsize=9, cell_pad=0.055):
+
+    """Cabeçalho azul e linhas alternadas (relatório PNG)."""
+
+    for (row, col), cell in tbl.get_celld().items():
+
+        cell.set_edgecolor('#d2d6dc')
+
+        cell.set_linewidth(0.4)
+
+        cell.PAD = cell_pad
+
+        if row == 0:
+
+            cell.set_facecolor('#104378')
+
+            cell.set_text_props(color='white', weight='bold', size=base_fontsize)
+
+        else:
+
+            cell.set_facecolor('#eef0f4' if row % 2 == 0 else '#ffffff')
+
+            cell.set_text_props(color='#2a2d34', size=base_fontsize)
+
+
+
+
+
+def _build_matplotlib_charts_figure(tests):
+
+    """Três gráficos: ciclos por amostra, média por modelo, histograma."""
+
+    fig, axes = plt.subplots(3, 1, figsize=(11, 11))
+
+    test_ids = [f"T{t['id']}" for t in tests]
+
+    cycles = [t['cycles'] or 0 for t in tests]
+
+    colors_list = ['#e74c3c' if t['status'] == 'failed' else '#eeba2b' for t in tests]
+
+    n_show = min(len(tests), 30)
+
+    axes[0].bar(test_ids[:n_show], cycles[:n_show], color=colors_list[:n_show], edgecolor='white', linewidth=0.3)
+
+    axes[0].set_title('Ciclos por amostra', color='#104378', fontsize=12)
+
+    axes[0].tick_params(axis='x', rotation=45, labelsize=7)
+
+    axes[0].set_facecolor('#f8f9fa')
+
+    axes[0].set_ylabel('Ciclos')
+
+
+
+    modelos = {}
+
+    for t in tests:
+
+        m = t['modelo']
+
+        if m not in modelos:
+
+            modelos[m] = []
+
+        modelos[m].append(t['cycles'] or 0)
+
+    if modelos:
+
+        keys = list(modelos.keys())
+
+        vals = [sum(modelos[k]) / len(modelos[k]) for k in keys]
+
+        axes[1].bar(keys, vals, color='#104378', edgecolor='white')
+
+        axes[1].set_title('Média de ciclos por modelo', color='#104378', fontsize=12)
+
+        axes[1].tick_params(axis='x', rotation=35, labelsize=8)
+
+        axes[1].set_facecolor('#f8f9fa')
+
+        axes[1].set_ylabel('Média')
+
+
+
+    if len(cycles) >= 2:
+
+        bins = max(5, min(20, len(set(cycles))))
+
+        axes[2].hist(cycles, bins=bins, color='#104378', edgecolor='white', alpha=0.9)
+
+        axes[2].set_title('Distribuição dos ciclos (histograma)', color='#104378', fontsize=12)
+
+        axes[2].set_facecolor('#f8f9fa')
+
+        axes[2].set_xlabel('Ciclos')
+
+        axes[2].set_ylabel('Frequência')
+
+    else:
+
+        axes[2].text(0.5, 0.5, 'Histograma: são necessários 2 ou mais ensaios', ha='center', va='center', transform=axes[2].transAxes, fontsize=11)
+
+        axes[2].set_axis_off()
+
+
+
+    fig.suptitle('Análise gráfica', fontsize=13, color='#104378', y=0.995)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.98])
+
+    return fig
+
+
+
+
+
+def sync_external_status_from_db():
+
+    """Com modo hardware, o estado em tempo real vem da tabela tests (Raspberry grava os ciclos)."""
+
+    global test_status
+
+    if USE_BUILTIN_CYCLE:
+
+        return
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+
+        """SELECT id, modelo, lote, cycles, status, start_time, error_message
+
+           FROM tests WHERE status='running' ORDER BY id DESC LIMIT 1"""
+
+    )
+
+    row = c.fetchone()
+
+    if row:
+
+        conn.close()
+
+        with status_lock:
+
+            test_status['running'] = True
+
+            test_status['test_id'] = row['id']
+
+            test_status['modelo'] = row['modelo']
+
+            test_status['lote'] = row['lote']
+
+            test_status['current_cycles'] = row['cycles'] or 0
+
+            test_status['start_time'] = row['start_time']
+
+            test_status['error'] = None
+
+            test_status['failed'] = False
+
+            test_status['rele_state'] = False
+
+            test_status['cycle_in_progress'] = False
+
+        return
+
+
+
+    with status_lock:
+
+        tid = test_status.get('test_id')
+
+        was_running = test_status['running']
+
+
+
+    if was_running and tid is not None:
+
+        c.execute(
+
+            """SELECT id, modelo, lote, cycles, status, start_time, error_message
+
+               FROM tests WHERE id=?""",
+
+            (tid,),
+
+        )
+
+        fin = c.fetchone()
+
+        conn.close()
+
+        if fin is not None and fin['status'] != 'running':
+
+            with status_lock:
+
+                test_status['running'] = False
+
+                test_status['current_cycles'] = fin['cycles'] or 0
+
+                test_status['failed'] = fin['status'] == 'failed'
+
+                test_status['error'] = fin['error_message']
+
+                test_status['rele_state'] = False
+
+                test_status['cycle_in_progress'] = False
+
+        elif fin is None:
+
+            with status_lock:
+
+                test_status['running'] = False
+
+        else:
+
+            pass
+
+    else:
+
+        conn.close()
+
+
+
+
+
+@app.route('/')
+
+def index():
+
+    return render_template('index.html')
+
+
+
+@app.route('/dashboard')
+
+def dashboard():
+
+    return render_template('dashboard.html')
+
+
+
+@app.route('/history')
+
+def history():
+
+    return render_template('history.html')
+
+
+
+@app.route('/quem-somos')
+
+def quem_somos():
+
+    return render_template('quem_somos.html')
+
+
+
+@app.route('/api/test/start', methods=['POST'])
+
+def start_test():
+
+    global test_status
+
+    data = request.json
+
+    modelo = data.get('modelo', '')
+
+    lote = data.get('lote', '')
+
+
+
+    if not modelo or not lote:
+
+        return jsonify({'error': 'Modelo e lote obrigatorios'}), 400
+
+
+
+    if not USE_BUILTIN_CYCLE:
+
+        sync_external_status_from_db()
+
+
+
+    with status_lock:
+
+        if test_status['running']:
+
+            return jsonify({'error': 'Teste em andamento'}), 400
+
+
+
+        conn = get_db()
+
+        c = conn.cursor()
+
+        c.execute(
+
+            "INSERT INTO tests (modelo, lote, status, start_time, cycles) VALUES (?, ?, 'running', ?, 0)",
+
+            (modelo, lote, datetime.datetime.now()),
+
+        )
+
+        test_id = c.lastrowid
+
+        conn.commit()
+
+        conn.close()
+
+
+
+        test_status = {
+
+            'running': True,
+
+            'current_cycles': 0,
+
+            'modelo': modelo,
+
+            'lote': lote,
+
+            'test_id': test_id,
+
+            'start_time': datetime.datetime.now(),
+
+            'error': None,
+
+            'failed': False,
+
+            'rele_state': False,
+
+            'cycle_in_progress': False
+
+        }
+
+
+
+    if USE_BUILTIN_CYCLE:
+
+        thread = Thread(target=run_test_cycle, args=(test_id,))
+
+        thread.daemon = True
+
+        thread.start()
+
+
+
+    return jsonify({'success': True, 'test_id': test_id})
+
+
+
+@app.route('/api/test/stop', methods=['POST'])
+
+def stop_test():
+
+    global test_status
+
+    if not USE_BUILTIN_CYCLE:
+
+        sync_external_status_from_db()
+
+
+
+    with status_lock:
+
+        if not test_status['running']:
+
+            return jsonify({'error': 'Nenhum teste'}), 400
+
+        tid = test_status['test_id']
+
+        cycles = test_status['current_cycles']
+
+
+
+    if not USE_BUILTIN_CYCLE and tid is not None:
+
+        conn = get_db()
+
+        row = conn.execute('SELECT cycles FROM tests WHERE id=?', (tid,)).fetchone()
+
+        conn.close()
+
+        if row is not None:
+
+            cycles = row['cycles'] or 0
+
+
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+
+        "UPDATE tests SET status='stopped', end_time=?, cycles=? WHERE id=?",
+
+        (datetime.datetime.now(), cycles, tid),
+
+    )
+
+    conn.commit()
+
+    conn.close()
+
+
+
+    with status_lock:
+
+        test_status['running'] = False
+
+        test_status['current_cycles'] = cycles
+
+
+
+    return jsonify({'success': True})
+
+
+
+@app.route('/api/test/status')
+
+def get_status():
+
+    if not USE_BUILTIN_CYCLE:
+
+        sync_external_status_from_db()
+
+    with status_lock:
+
+        payload = dict(test_status)
+
+    st = payload.get('start_time')
+
+    if st is not None and hasattr(st, 'isoformat'):
+
+        payload['start_time'] = st.isoformat()
+
+    payload['cycle_source'] = 'simulation' if USE_BUILTIN_CYCLE else 'hardware_db'
+
+    return jsonify(payload)
+
+
+
+@app.route('/api/tests')
+
+def get_tests():
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM tests ORDER BY created_at DESC")
+
+    tests = [dict(row) for row in c.fetchall()]
+
+    conn.close()
+
+    return jsonify(tests)
+
+
+
+@app.route('/api/test/<int:test_id>', methods=['DELETE'])
+
+def delete_test(test_id):
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("DELETE FROM readings WHERE test_id=?", (test_id,))
+
+    c.execute("DELETE FROM tests WHERE id=?", (test_id,))
+
+    conn.commit()
+
+    conn.close()
+
+    return jsonify({'success': True})
+
+
+
+@app.route('/api/statistics')
+
+def get_statistics():
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT COUNT(*) as total, AVG(cycles) as avg, MAX(cycles) as max, MIN(cycles) as min FROM tests WHERE status IN ('completed','stopped','failed')")
+
+    stats = dict(c.fetchone())
+
+    c.execute("SELECT modelo, COUNT(*) as count, AVG(cycles) as avg FROM tests WHERE status IN ('completed','stopped','failed') GROUP BY modelo")
+
+    by_model = [dict(row) for row in c.fetchall()]
+
+    conn.close()
+
+    return jsonify({'general': stats, 'by_model': by_model})
+
+
+
+@app.route('/api/report/<format>')
+
+def generate_report(format):
+
+    if format not in ['pdf', 'png']:
+
+        return jsonify({'error': 'Formato invalido'}), 400
+
+    if not REPORTS_AVAILABLE:
+
+        return jsonify({
+
+            'error': 'Pacotes matplotlib e reportlab nao encontrados neste Python.',
+
+            'install': 'pip install matplotlib reportlab',
+
+            'detail': REPORT_IMPORT_ERROR or 'import falhou',
+
+        }), 503
+
+
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM tests WHERE status IN ('completed','stopped','failed') ORDER BY created_at DESC")
+
+    tests = [dict(row) for row in c.fetchall()]
+
+    conn.close()
+
+
+
+    if not tests:
+
+        return jsonify({'error': 'Sem dados'}), 400
+
+
+
+    timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+
+
+
+    if format == 'pdf':
+
+        return generate_pdf(tests, timestamp)
+
+    else:
+
+        return generate_png(tests, timestamp)
+
+
+
+def generate_pdf(tests, timestamp):
+
+    filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.pdf')
+
+    generated_at = datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')
+
+    stats = compute_descriptive_stats(tests)
+
+    doc_w = A4[0] - 3.6 * cm
+
+
+
+    doc = SimpleDocTemplate(
+
+        filepath,
+
+        pagesize=A4,
+
+        leftMargin=1.8 * cm,
+
+        rightMargin=1.8 * cm,
+
+        topMargin=1.4 * cm,
+
+        bottomMargin=1.4 * cm,
+
+    )
+
+    elements = []
+
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+
+        'RepTitle',
+
+        parent=styles['Heading1'],
+
+        fontSize=15,
+
+        textColor=colors.HexColor('#104378'),
+
+        leading=18,
+
+    )
+
+    h2 = ParagraphStyle(
+
+        'H2rep',
+
+        parent=styles['Heading2'],
+
+        fontName='Helvetica-Bold',
+
+        fontSize=11,
+
+        textColor=colors.HexColor('#104378'),
+
+        spaceBefore=0,
+
+        spaceAfter=6,
+
+    )
+
+
+
+    subtitle_style = ParagraphStyle(
+
+        'RepSub',
+
+        parent=styles['Normal'],
+
+        fontSize=9,
+
+        leading=12,
+
+        textColor=colors.HexColor('#5c6270'),
+
+    )
+
+
+
+    meta_style = ParagraphStyle(
+
+        'RepMeta',
+
+        parent=styles['Normal'],
+
+        fontSize=8.5,
+
+        textColor=colors.HexColor('#888888'),
+
+        spaceBefore=2,
+
+    )
+
+
+
+    # ReportLab/Helvetica: evitar travessão Unicode (U+2014); usar hífen ASCII
+
+    title_para = Paragraph('Relatório de ensaios destrutivos', title_style)
+
+    sub_para = Paragraph(
+
+        'Análise estatística dos ciclos até falha (contatoras) - BreakTest',
+
+        subtitle_style,
+
+    )
+
+    meta_para = Paragraph(f'Documento gerado em {generated_at}', meta_style)
+
+
+
+    logo = _reportlab_logo_flowable()
+
+    logo_col_w = 6.8 * cm
+
+    text_col_w = (doc_w - logo_col_w) if logo else doc_w
+
+
+
+    left_stack = Table(
+
+        [[title_para], [sub_para], [meta_para]],
+
+        colWidths=[text_col_w],
+
+    )
+
+    left_stack.setStyle(TableStyle([
+
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+
+        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+
+        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+
+    ]))
+
+
+
+    if logo:
+
+        header_tbl = Table([[left_stack, logo]], colWidths=[text_col_w, logo_col_w])
+
+        header_tbl.setStyle(TableStyle([
+
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+
+            ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+
+            ('LEFTPADDING', (0, 0), (-1, -1), 0),
+
+            ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+
+        ]))
+
+        elements.append(header_tbl)
+
+    else:
+
+        elements.append(left_stack)
+
+
+
+    elements.append(Spacer(1, 18))
+
+
+
+    if stats:
+
+        elements.append(Paragraph('Resumo estatístico', h2))
+
+        stat_data = [
+
+            ['Indicador', 'Valor'],
+
+            ['Total de ensaios', str(stats['n'])],
+
+            ['Média (ciclos)', f"{stats['mean']:.2f}".replace('.', ',')],
+
+            ['Mediana (ciclos)', f"{stats['median']:.2f}".replace('.', ',')],
+
+            ['Desvio padrão', f"{stats['std']:.2f}".replace('.', ',')],
+
+            ['Variância', f"{stats['variance']:.2f}".replace('.', ',')],
+
+            ['Moda (ciclos)', str(stats['mode'])],
+
+            ['Mínimo', str(stats['min'])],
+
+            ['Máximo', str(stats['max'])],
+
+        ]
+
+        st = Table(stat_data, colWidths=[doc_w * 0.52, doc_w * 0.48])
+
+        st.setStyle(TableStyle([
+
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#104378')),
+
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+
+            ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
+
+            ('ALIGN', (0, 1), (0, -1), 'LEFT'),
+
+            ('ALIGN', (1, 1), (1, -1), 'RIGHT'),
+
+            ('GRID', (0, 0), (-1, -1), 0.35, colors.HexColor('#d8dbe0')),
+
+            ('FONTSIZE', (0, 0), (-1, -1), 9),
+
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f5f6f8')]),
+
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+
+            ('TOPPADDING', (0, 0), (-1, 0), 6),
+
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
+
+            ('TOPPADDING', (0, 1), (-1, -1), 8),
+
+            ('BOTTOMPADDING', (0, 1), (-1, -1), 8),
+
+        ]))
+
+        elements.append(st)
+
+        elements.append(Spacer(1, 16))
+
+
+
+    model_rows = build_by_model_rows(tests)
+
+    if model_rows:
+
+        elements.append(Paragraph('Média por modelo', h2))
+
+        md = [['Modelo', 'Qtd. ensaios', 'Média (ciclos)']] + model_rows
+
+        mt = Table(md, colWidths=[doc_w * 0.48, doc_w * 0.22, doc_w * 0.30])
+
+        mt.setStyle(TableStyle([
+
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#104378')),
+
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+
+            ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
+
+            ('ALIGN', (0, 1), (0, -1), 'LEFT'),
+
+            ('ALIGN', (1, 1), (1, -1), 'CENTER'),
+
+            ('ALIGN', (2, 1), (2, -1), 'RIGHT'),
+
+            ('GRID', (0, 0), (-1, -1), 0.35, colors.HexColor('#d8dbe0')),
+
+            ('FONTSIZE', (0, 0), (-1, -1), 9),
+
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f5f6f8')]),
+
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+
+            ('TOPPADDING', (0, 0), (-1, -1), 5),
+
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+
+        ]))
+
+        elements.append(mt)
+
+        elements.append(Spacer(1, 16))
+
+
+
+    chart_tmp = os.path.join(REPORTS_DIR, f'_chart_{timestamp}.png')
+
+    fig_ch = _build_matplotlib_charts_figure(tests)
+
+    fig_ch.savefig(chart_tmp, dpi=150, bbox_inches='tight', facecolor='white')
+
+    plt.close(fig_ch)
+
+
+
+    if os.path.isfile(chart_tmp):
+
+        arr = plt.imread(chart_tmp)
+
+        ih, iw = arr.shape[0], arr.shape[1]
+
+        img_w = doc_w
+
+        img_h = img_w * (ih / float(iw))
+
+        # Caber na página A4 (margens já descontadas em doc_w; altura útil ~24cm)
+
+        max_h = A4[1] - 5.5 * cm
+
+        if img_h > max_h:
+
+            img_h = max_h
+
+            img_w = img_h * (iw / float(ih))
+
+        elements.append(Paragraph('Análise gráfica', h2))
+
+        elements.append(Spacer(1, 6))
+
+        elements.append(RLImage(chart_tmp, width=img_w, height=img_h))
+
+        elements.append(Spacer(1, 10))
+
+
+
+    elements.append(PageBreak())
+
+    elements.append(Spacer(1, 4))
+
+    elements.append(Paragraph('Registo detalhado dos ensaios', h2))
+
+    elements.append(Spacer(1, 6))
+
+
+
+    data = [['ID', 'Modelo', 'Lote', 'Ciclos', 'Status', 'Criado', 'Início', 'Fim']]
+
+    for t in tests:
+
+        data.append([
+
+            str(t['id']),
+
+            str(t['modelo'] or ''),
+
+            str(t['lote'] or ''),
+
+            str(t['cycles'] or 0),
+
+            _status_label_pt(t.get('status')),
+
+            _format_dt(t.get('created_at')),
+
+            _format_dt(t.get('start_time')),
+
+            _format_dt(t.get('end_time')),
+
+        ])
+
+    full_t = Table(
+
+        data,
+
+        repeatRows=1,
+
+        colWidths=[
+
+            doc_w * 0.07,
+
+            doc_w * 0.16,
+
+            doc_w * 0.14,
+
+            doc_w * 0.09,
+
+            doc_w * 0.10,
+
+            doc_w * 0.14,
+
+            doc_w * 0.14,
+
+            doc_w * 0.16,
+
+        ],
+
+    )
+
+    full_t.setStyle(TableStyle([
+
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#104378')),
+
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+
+        ('FONTSIZE', (0, 0), (-1, -1), 7),
+
+        ('GRID', (0, 0), (-1, -1), 0.25, colors.HexColor('#dde1e6')),
+
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f7f8fa')]),
+
+        ('LEFTPADDING', (0, 0), (-1, -1), 4),
+
+        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+
+        ('TOPPADDING', (0, 1), (-1, -1), 3),
+
+        ('BOTTOMPADDING', (0, 1), (-1, -1), 3),
+
+    ]))
+
+    elements.append(full_t)
+
+
+
+    doc.build(elements)
+
+
+
+    try:
+
+        if os.path.isfile(chart_tmp):
+
+            os.remove(chart_tmp)
+
+    except OSError:
+
+        pass
+
+
+
+    return send_file(filepath, as_attachment=True, download_name=f'relatorio_{timestamp}.pdf')
+
+
+
+
+
+def generate_png(tests, timestamp):
+
+    filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.png')
+
+    generated_at = datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')
+
+    stats = compute_descriptive_stats(tests)
+
+    n = len(tests)
+
+    table_rows = min(n, 45)
+
+    fig_h = 15.2 + table_rows * 0.22
+
+    fig_h = min(fig_h, 54)
+
+    fig = plt.figure(figsize=(12, fig_h), dpi=120)
+
+
+
+    hr = [0.32, 0.58, 0.62, 0.62, 0.52, min(0.35 + table_rows * 0.045, 14)]
+
+    gs = fig.add_gridspec(
+
+        6,
+
+        1,
+
+        height_ratios=hr,
+
+        hspace=0.30,
+
+        left=0.065,
+
+        right=0.935,
+
+        top=0.97,
+
+        bottom=0.03,
+
+    )
+
+
+
+    ax_header = fig.add_subplot(gs[0, 0])
+
+    ax_header.axis('off')
+
+    ax_header.set_facecolor('#eef1f5')
+
+    ax_header.text(
+
+        0.05,
+
+        0.88,
+
+        'Relatório de ensaios destrutivos',
+
+        fontsize=15,
+
+        fontweight='bold',
+
+        color='#104378',
+
+        transform=ax_header.transAxes,
+
+        va='top',
+
+    )
+
+    ax_header.text(
+
+        0.05,
+
+        0.55,
+
+        'Análise estatística dos ciclos até falha (contatoras) - BreakTest',
+
+        fontsize=9,
+
+        color='#5c6570',
+
+        transform=ax_header.transAxes,
+
+        va='top',
+
+    )
+
+    ax_header.text(
+
+        0.05,
+
+        0.28,
+
+        f'Documento gerado em {generated_at}',
+
+        fontsize=8.5,
+
+        color='#666666',
+
+        transform=ax_header.transAxes,
+
+        va='top',
+
+    )
+
+
+
+    logo_path = _report_logo_path()
+
+    if logo_path:
+
+        try:
+
+            logo_arr = plt.imread(logo_path)
+
+            ax_logo = ax_header.inset_axes([0.76, 0.10, 0.22, 0.78], transform=ax_header.transAxes)
+
+            ax_logo.axis('off')
+
+            ax_logo.imshow(logo_arr, aspect='equal')
+
+        except Exception:
+
+            pass
+
+
+
+    ax_st = fig.add_subplot(gs[1, 0])
+
+    ax_st.axis('off')
+
+    ax_st.text(
+
+        0.05,
+
+        0.98,
+
+        'Resumo estatístico',
+
+        fontsize=11,
+
+        fontweight='bold',
+
+        color='#104378',
+
+        transform=ax_st.transAxes,
+
+        va='top',
+
+    )
+
+    if stats:
+
+        stat_rows = [
+
+            ['Média', f"{stats['mean']:.2f}".replace('.', ',')],
+
+            ['Mediana', f"{stats['median']:.2f}".replace('.', ',')],
+
+            ['Desvio padrão', f"{stats['std']:.2f}".replace('.', ',')],
+
+            ['Variância', f"{stats['variance']:.0f}"],
+
+            ['Moda', str(stats['mode'])],
+
+            ['Mínimo', str(stats['min'])],
+
+            ['Máximo', str(stats['max'])],
+
+            ['Total de ensaios', str(stats['n'])],
+
+        ]
+
+        tbl = ax_st.table(
+
+            cellText=stat_rows,
+
+            colLabels=['Indicador', 'Valor'],
+
+            loc='upper center',
+
+            bbox=[0.10, 0.02, 0.80, 0.90],
+
+            cellLoc='center',
+
+        )
+
+        tbl.auto_set_font_size(False)
+
+        tbl.set_fontsize(9)
+
+        tbl.scale(1.12, 2.45)
+
+        _style_mpl_report_table(tbl, base_fontsize=9, cell_pad=0.065)
+
+        for cell in tbl.get_celld().values():
+
+            try:
+
+                h = cell.get_height()
+
+                if h is not None and h > 0:
+
+                    cell.set_height(h * 1.12)
+
+            except Exception:
+
+                pass
+
+
+
+    ax_c1 = fig.add_subplot(gs[2, 0])
+
+    ax_c2 = fig.add_subplot(gs[3, 0])
+
+    test_ids = [f"T{t['id']}" for t in tests]
+
+    cycles = [t['cycles'] or 0 for t in tests]
+
+    col_list = ['#e74c3c' if t['status'] == 'failed' else '#eeba2b' for t in tests]
+
+    n_show = min(len(tests), 30)
+
+    ax_c1.bar(test_ids[:n_show], cycles[:n_show], color=col_list[:n_show], edgecolor='white', linewidth=0.3)
+
+    ax_c1.set_title('Ciclos por amostra', color='#104378', fontsize=11)
+
+    ax_c1.tick_params(axis='x', rotation=45, labelsize=7)
+
+    ax_c1.set_facecolor('#f8f9fa')
+
+    ax_c1.margins(x=0.02)
+
+    mx_c1 = max(cycles[:n_show], default=0)
+
+    ax_c1.set_ylim(0, max(1.0, mx_c1 * 1.12 if mx_c1 else 1.0))
+
+
+
+    modelos = {}
+
+    for t in tests:
+
+        m = t['modelo']
+
+        if m not in modelos:
+
+            modelos[m] = []
+
+        modelos[m].append(t['cycles'] or 0)
+
+    if modelos:
+
+        keys = list(modelos.keys())
+
+        vals = [sum(modelos[k]) / len(modelos[k]) for k in keys]
+
+        ax_c2.bar(keys, vals, color='#104378', edgecolor='white')
+
+        ax_c2.set_title('Média de ciclos por modelo', color='#104378', fontsize=11)
+
+        ax_c2.tick_params(axis='x', rotation=35, labelsize=8)
+
+        ax_c2.set_facecolor('#f8f9fa')
+
+        ax_c2.margins(x=0.02)
+
+        mx_c2 = max(vals, default=0)
+
+        ax_c2.set_ylim(0, max(1.0, mx_c2 * 1.12 if mx_c2 else 1.0))
+
+
+
+    ax_hist = fig.add_subplot(gs[4, 0])
+
+    ax_hist.set_facecolor('#f8f9fa')
+
+    if len(cycles) >= 2:
+
+        bins = max(5, min(20, len(set(cycles))))
+
+        counts, _, _ = ax_hist.hist(cycles, bins=bins, color='#104378', edgecolor='white', alpha=0.9)
+
+        ax_hist.set_title('Distribuição dos ciclos (histograma)', color='#104378', fontsize=11)
+
+        ax_hist.set_xlabel('Ciclos')
+
+        ax_hist.set_ylabel('Frequência')
+
+        ax_hist.margins(x=0.02)
+
+        ymax_hist = float(max(counts)) if len(counts) else 0.0
+
+        ax_hist.set_ylim(0, max(1.0, ymax_hist * 1.12))
+
+    else:
+
+        ax_hist.text(0.5, 0.5, 'Histograma: são necessários 2 ou mais ensaios', ha='center', va='center', transform=ax_hist.transAxes)
+
+        ax_hist.set_axis_off()
+
+
+
+    ax_tab = fig.add_subplot(gs[5, 0])
+
+    ax_tab.axis('off')
+
+    ax_tab.text(
+
+        0.05,
+
+        0.98,
+
+        'Registo detalhado dos ensaios',
+
+        fontsize=11,
+
+        fontweight='bold',
+
+        color='#104378',
+
+        transform=ax_tab.transAxes,
+
+        ha='left',
+
+        va='top',
+
+    )
+
+    table_data = []
+
+    for t in tests[:table_rows]:
+
+        table_data.append([
+
+            str(t['id']),
+
+            str(t['modelo'] or '')[:22],
+
+            str(t['lote'] or '')[:16],
+
+            str(t['cycles'] or 0),
+
+            _status_label_pt(t.get('status'))[:14],
+
+            _format_dt(t.get('created_at')),
+
+            _format_dt(t.get('start_time')),
+
+            _format_dt(t.get('end_time')),
+
+        ])
+
+    col_labels = ['ID', 'Modelo', 'Lote', 'Ciclos', 'Status', 'Criado', 'Início', 'Fim']
+
+    tab = ax_tab.table(
+
+        cellText=table_data,
+
+        colLabels=col_labels,
+
+        loc='upper center',
+
+        bbox=[0.04, 0.02, 0.92, 0.82],
+
+        cellLoc='center',
+
+    )
+
+    tab.auto_set_font_size(False)
+
+    fs = 5 if n > 25 else 6
+
+    tab.set_fontsize(fs)
+
+    tab.scale(1, 1.12)
+
+    _style_mpl_report_table(tab, base_fontsize=fs)
+
+    if n > table_rows:
+
+        ax_tab.text(
+
+            0.5,
+
+            -0.02,
+
+            f'… e mais {n - table_rows} ensaios (lista completa no PDF)',
+
+            fontsize=9,
+
+            color='#666666',
+
+            transform=ax_tab.transAxes,
+
+            ha='center',
+
+            va='top',
+
+        )
+
+
+
+    plt.savefig(filepath, dpi=150, facecolor='white')
+
+    plt.close(fig)
+
+
+
+    return send_file(filepath, as_attachment=True, download_name=f'relatorio_{timestamp}.png')
+
+
+
+def run_test_cycle(test_id):
+
+    """
+
+    Simulação local — só corre com CONTATORA_BUILTIN_CYCLE=1 (desenvolvimento sem Raspberry).
+
+    Em produção a contagem real fica em hardware/raspberry_pi.py.
+
+    """
+
+    global test_status
+
+    cycle_count = 0
+
+    max_cycles = 10000
+
+
+
+    # Tempo de cada fase do ciclo (em segundos)
+
+    TEMPO_ACIONAMENTO = 0.5   # Tempo que fica ligado
+
+    TEMPO_DESACIONAMENTO = 0.5  # Tempo que fica desligado
+
+
+
+    while cycle_count < max_cycles:
+
+        with status_lock:
+
+            running = test_status['running']
+
+        if not running:
+
+            break
+
+
+
+        # FASE 1: Acionar relé (ligar)
+
+        with status_lock:
+
+            test_status['rele_state'] = True
+
+            test_status['cycle_in_progress'] = True
+
+
+
+        # Aqui você acionaria o GPIO: GPIO.output(RELE_PIN, GPIO.HIGH)
+
+        # Ler sensores para confirmar que contato fechou
+
+        sensor_fechado = True  # Simulação - na real seria GPIO.input(SENSOR_1)
+
+
+
+        time.sleep(TEMPO_ACIONAMENTO)
+
+
+
+        # FASE 2: Desacionar relé (desligar)
+
+        with status_lock:
+
+            test_status['rele_state'] = False
+
+
+
+        # Aqui você desacionaria o GPIO: GPIO.output(RELE_PIN, GPIO.LOW)
+
+        # Ler sensores para confirmar que contato abriu
+
+        sensor_aberto = True  # Simulação - na real seria GPIO.input(SENSOR_2)
+
+
+
+        time.sleep(TEMPO_DESACIONAMENTO)
+
+
+
+        # SÓ CONTA O CICLO SE COMPLETOU AMBAS AS FASES
+
+        if sensor_fechado and sensor_aberto:
+
+            cycle_count += 1
+
+            with status_lock:
+
+                test_status['current_cycles'] = cycle_count
+
+                test_status['cycle_in_progress'] = False
+
+
+
+            # Persistir ciclos no SQLite durante o ensaio (histórico / Pi / reinício)
+
+            if cycle_count == 1 or cycle_count % 5 == 0:
+
+                conn = get_db()
+
+                c = conn.cursor()
+
+                c.execute("UPDATE tests SET cycles=? WHERE id=?", (cycle_count, test_id))
+
+                conn.commit()
+
+                conn.close()
+
+
+
+        # Salvar leitura no banco
+
+        if cycle_count > 0 and cycle_count % 5 == 0:
+
+            conn = get_db()
+
+            c = conn.cursor()
+
+            c.execute("INSERT INTO readings (test_id, cycle_number, rele_state, sensor_fechado, sensor_aberto) VALUES (?, ?, ?, ?, ?)",
+
+                      (test_id, cycle_count, 'OFF', sensor_fechado, sensor_aberto))
+
+            conn.commit()
+
+            conn.close()
+
+
+
+        # Verificar falha (sensor não detectou corrente quando deveria)
+
+        if cycle_count > 0 and random.random() < 0.001:  # 0.1% chance de falha
+
+            with status_lock:
+
+                test_status['running'] = False
+
+                test_status['failed'] = True
+
+                test_status['error'] = f'Falha no ciclo {cycle_count}: Contato nao operacional'
+
+            conn = get_db()
+
+            c = conn.cursor()
+
+            c.execute("UPDATE tests SET status='failed', end_time=?, cycles=?, failed_at=?, error_message=? WHERE id=?",
+
+                      (datetime.datetime.now(), cycle_count, cycle_count, test_status['error'], test_id))
+
+            conn.commit()
+
+            conn.close()
+
+            return
+
+
+
+    # Teste completado
+
+    with status_lock:
+
+        if test_status['running']:
+
+            test_status['running'] = False
+
+            conn = get_db()
+
+            c = conn.cursor()
+
+            c.execute("UPDATE tests SET status='completed', end_time=?, cycles=? WHERE id=?",
+
+                      (datetime.datetime.now(), cycle_count, test_id))
+
+            conn.commit()
+
+            conn.close()
+
+
+
+if __name__ == '__main__':
+
+    modo = 'simulacao (CONTATORA_BUILTIN_CYCLE=1)' if USE_BUILTIN_CYCLE else 'hardware: site + Raspberry usam o mesmo SQLite'
+
+    print(f'[BreakTest] SQLite: {DATABASE}')
+
+    print(f'[BreakTest] Modo ciclos: {modo}')
+
+    if REPORTS_AVAILABLE:
+
+        print('[BreakTest] Relatorios PDF/PNG: OK')
+
+    else:
+
+        print('[BreakTest] AVISO: PDF/PNG desativados — instale: pip install matplotlib reportlab')
+
+        if REPORT_IMPORT_ERROR:
+
+            print(f'         ({REPORT_IMPORT_ERROR})')
+
+    print('[BreakTest] No navegador: http://127.0.0.1:5000  (ou http://<IP_da_maquina>:5000)')
+
+    app.run(host='0.0.0.0', port=5000, debug=True)
