@@ -59,6 +59,25 @@ except Exception as e:
     plt = None  # type: ignore
 
 
+EXCEL_IMPORT_ERROR = ''
+
+try:
+
+    from openpyxl import Workbook
+
+    from openpyxl.styles import Font, PatternFill
+
+    from openpyxl.utils import get_column_letter
+
+    EXCEL_AVAILABLE = True
+
+except Exception as e:
+
+    EXCEL_AVAILABLE = False
+
+    EXCEL_IMPORT_ERROR = str(e)
+
+
 
 app = Flask(__name__)
 
@@ -468,7 +487,9 @@ def _build_matplotlib_charts_figure(tests):
 
     n_show = min(len(tests), 30)
 
-    axes[0].bar(test_ids[:n_show], cycles[:n_show], color=colors_list[:n_show], edgecolor='white', linewidth=0.3)
+    axes[0].scatter(test_ids[:n_show], cycles[:n_show], c=colors_list[:n_show], edgecolors='white', linewidths=0.6, s=70, zorder=3)
+
+    axes[0].grid(True, axis='y', color='#e2e5ea', linewidth=0.6, zorder=0)
 
     axes[0].set_title('Ciclos por amostra', color='#104378', fontsize=12)
 
@@ -936,11 +957,25 @@ def get_statistics():
 
 def generate_report(format):
 
-    if format not in ['pdf', 'png']:
+    if format not in ['pdf', 'png', 'xlsx']:
 
         return jsonify({'error': 'Formato invalido'}), 400
 
-    if not REPORTS_AVAILABLE:
+    if format == 'xlsx':
+
+        if not EXCEL_AVAILABLE:
+
+            return jsonify({
+
+                'error': 'Pacote openpyxl nao encontrado neste Python.',
+
+                'install': 'pip install openpyxl',
+
+                'detail': EXCEL_IMPORT_ERROR or 'import falhou',
+
+            }), 503
+
+    elif not REPORTS_AVAILABLE:
 
         return jsonify({
 
@@ -980,9 +1015,121 @@ def generate_report(format):
 
         return generate_pdf(tests, timestamp)
 
+    elif format == 'xlsx':
+
+        return generate_xlsx(tests, timestamp)
+
     else:
 
         return generate_png(tests, timestamp)
+
+
+
+def generate_xlsx(tests, timestamp):
+
+    filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.xlsx')
+
+    generated_at = datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')
+
+    stats = compute_descriptive_stats(tests)
+
+    header_font = Font(bold=True, color='FFFFFF')
+
+    header_fill = PatternFill(start_color='104378', end_color='104378', fill_type='solid')
+
+    wb = Workbook()
+
+    ws_resumo = wb.active
+
+    ws_resumo.title = 'Resumo'
+
+    ws_resumo.append(['Relatório de ensaios destrutivos - BreakTest'])
+
+    ws_resumo['A1'].font = Font(bold=True, size=14, color='104378')
+
+    ws_resumo.append([f'Documento gerado em {generated_at}'])
+
+    ws_resumo['A2'].font = Font(italic=True, size=9, color='5c6270')
+
+    ws_resumo.append([])
+
+    if stats:
+
+        ws_resumo.append(['Indicador', 'Valor'])
+
+        for cell in ws_resumo[ws_resumo.max_row]:
+
+            cell.font = header_font
+
+            cell.fill = header_fill
+
+        for row in [
+
+            ['Total de ensaios', stats['n']],
+
+            ['Média (ciclos)', round(stats['mean'], 2)],
+
+            ['Mediana (ciclos)', round(stats['median'], 2)],
+
+            ['Desvio padrão', round(stats['std'], 2)],
+
+            ['Variância', round(stats['variance'], 2)],
+
+            ['Moda (ciclos)', stats['mode']],
+
+            ['Mínimo', stats['min']],
+
+            ['Máximo', stats['max']],
+
+        ]:
+
+            ws_resumo.append(row)
+
+    ws_resumo.column_dimensions['A'].width = 26
+
+    ws_resumo.column_dimensions['B'].width = 16
+
+    ws_tests = wb.create_sheet('Ensaios')
+
+    columns = ['ID', 'Modelo', 'Lote', 'Ciclos', 'Status', 'Criado', 'Início', 'Fim']
+
+    ws_tests.append(columns)
+
+    for cell in ws_tests[1]:
+
+        cell.font = header_font
+
+        cell.fill = header_fill
+
+    for t in tests:
+
+        ws_tests.append([
+
+            t['id'],
+
+            t['modelo'] or '',
+
+            t['lote'] or '',
+
+            t['cycles'] or 0,
+
+            _status_label_pt(t.get('status')),
+
+            _format_dt(t.get('created_at')),
+
+            _format_dt(t.get('start_time')),
+
+            _format_dt(t.get('end_time')),
+
+        ])
+
+    for i, w in enumerate([8, 22, 18, 10, 14, 18, 18, 18], start=1):
+
+        ws_tests.column_dimensions[get_column_letter(i)].width = w
+
+    wb.save(filepath)
+
+    return send_file(filepath, as_attachment=True, download_name=f'relatorio_{timestamp}.xlsx')
 
 
 
@@ -1648,7 +1795,9 @@ def generate_png(tests, timestamp):
 
     n_show = min(len(tests), 30)
 
-    ax_c1.bar(test_ids[:n_show], cycles[:n_show], color=col_list[:n_show], edgecolor='white', linewidth=0.3)
+    ax_c1.scatter(test_ids[:n_show], cycles[:n_show], c=col_list[:n_show], edgecolors='white', linewidths=0.6, s=70, zorder=3)
+
+    ax_c1.grid(True, axis='y', color='#e2e5ea', linewidth=0.6, zorder=0)
 
     ax_c1.set_title('Ciclos por amostra', color='#104378', fontsize=11)
 

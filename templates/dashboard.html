@@ -133,6 +133,9 @@
             <button class="btn btn-secondary" onclick="downloadReport('png')">
                 Exportar PNG
             </button>
+            <button class="btn btn-secondary" onclick="downloadReport('xlsx')">
+                Exportar Excel
+            </button>
         </div>
     </div>
 </div>
@@ -265,23 +268,51 @@ function drawChart(tests) {
     ctx.lineTo(canvas.width - 20, canvas.height - 40);
     ctx.stroke();
 
-    // Barras
+    // Linhas de grade horizontais (leitura de valor num gráfico de pontos)
+    ctx.strokeStyle = '#e5e7eb';
+    ctx.lineWidth = 1;
+    for (let g = 1; g <= 4; g++) {
+        const gy = canvas.height - 40 - (canvas.height - 80) * (g / 4);
+        ctx.beginPath();
+        ctx.moveTo(50, gy);
+        ctx.lineTo(canvas.width - 20, gy);
+        ctx.stroke();
+    }
+
+    // Pontos (dispersão)
     data.forEach((test, i) => {
         const val = test.cycles || 0;
         const height = val * scale;
-        const x = 60 + i * barWidth;
+        const x = 60 + i * barWidth + (barWidth - 10) / 2;
         const y = canvas.height - 40 - height;
 
-        ctx.fillStyle = test.status === 'failed' ? '#e74c3c'
+        const color = test.status === 'failed' ? '#e74c3c'
             : test.status === 'running' ? '#104378'
             : '#eeba2b';
-        ctx.fillRect(x, y, barWidth - 10, height);
+
+        // Linha guia até o eixo, pra facilitar leitura do valor
+        ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, canvas.height - 40);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
 
         // Label
         ctx.fillStyle = '#8b92a8';
         ctx.font = canvas.width < 420 ? '9px sans-serif' : '11px sans-serif';
         ctx.save();
-        ctx.translate(x + barWidth/2, canvas.height - 20);
+        ctx.translate(x, canvas.height - 20);
         ctx.rotate(-Math.PI/6);
         ctx.fillText(`Teste ${test.id}`, 0, 0);
         ctx.restore();
@@ -292,12 +323,12 @@ function downloadReport(format) {
     fetch(`/api/report/${format}`)
         .then(async r => {
             const ct = r.headers.get('content-type') || '';
-            if (r.ok && (ct.includes('application/pdf') || ct.includes('image/png') || ct.includes('octet-stream'))) {
+            if (r.ok && (ct.includes('application/pdf') || ct.includes('image/png') || ct.includes('spreadsheetml') || ct.includes('octet-stream'))) {
                 const blob = await r.blob();
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `relatorio.${format === 'pdf' ? 'pdf' : 'png'}`;
+                a.download = `relatorio.${format}`;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
