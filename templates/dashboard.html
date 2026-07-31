@@ -372,9 +372,10 @@ function gerarDiagnostico() {
             if (r.ok && data.diagnostico) {
                 resultado.textContent = data.diagnostico;
             } else {
-                resultado.textContent = data.install
-                    ? `${data.error}\n\nNo terminal (na pasta do projeto):\n${data.install}`
-                    : (data.error || 'Erro ao gerar diagnóstico.');
+                let msg = data.error || 'Erro ao gerar diagnóstico.';
+                if (data.install) msg += `\n\nNo terminal (na pasta do projeto):\n${data.install}`;
+                if (data.detail) msg += `\n\nDetalhe técnico: ${data.detail}`;
+                resultado.textContent = msg;
             }
         })
         .catch(() => {
