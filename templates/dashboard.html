@@ -101,6 +101,21 @@
 
     <div class="card">
         <div class="card-header">
+            <h3 class="card-title">Diagnóstico com IA</h3>
+        </div>
+        <p style="color: var(--texto-secundario);">
+            Analisa as estatísticas e os ensaios com falha registrados e gera um
+            diagnóstico técnico automático sobre desempenho, variações entre
+            modelos e possíveis causas.
+        </p>
+        <button class="btn btn-primary" id="btnDiagnostico" onclick="gerarDiagnostico()" style="margin-top: 1rem;">
+            Gerar Diagnóstico
+        </button>
+        <div id="diagnosticoResultado" class="hidden" style="margin-top: 1.5rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); white-space: pre-line; color: var(--texto-primario);"></div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
             <h3 class="card-title">Resumo da Amostra</h3>
         </div>
         <p style="color: var(--texto-secundario);">Total de <span id="totalEnsaios">0</span> ensaios registrados</p>
@@ -340,6 +355,35 @@ function downloadReport(format) {
             alert(msg);
         })
         .catch(() => alert('Nao foi possivel gerar o relatorio.'));
+}
+
+function gerarDiagnostico() {
+    const btn = document.getElementById('btnDiagnostico');
+    const resultado = document.getElementById('diagnosticoResultado');
+
+    btn.disabled = true;
+    btn.textContent = 'Analisando...';
+    resultado.classList.remove('hidden');
+    resultado.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
+
+    fetch('/api/diagnostico')
+        .then(async r => {
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.diagnostico) {
+                resultado.textContent = data.diagnostico;
+            } else {
+                resultado.textContent = data.install
+                    ? `${data.error}\n\nNo terminal (na pasta do projeto):\n${data.install}`
+                    : (data.error || 'Erro ao gerar diagnóstico.');
+            }
+        })
+        .catch(() => {
+            resultado.textContent = 'Não foi possível conectar ao servidor para gerar o diagnóstico.';
+        })
+        .finally(() => {
+            btn.disabled = false;
+            btn.textContent = 'Gerar Diagnóstico';
+        });
 }
 
 loadData();

@@ -160,6 +160,22 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 - **Moda**: Valor mais frequente
 - **Mín/Máx**: Limites
 
+## 🤖 Diagnóstico com IA
+
+Na aba **Estatísticas**, o botão **"Gerar Diagnóstico"** envia o resumo
+estatístico (média, desvio padrão, variância, etc.), a média de ciclos por
+modelo e a lista de ensaios marcados como falha para um modelo de linguagem
+(Groq, `llama-3.3-70b-versatile`), que devolve um parágrafo técnico em
+português apontando: se o desempenho geral é consistente ou irregular, se
+algum modelo se destaca (pra melhor ou pra pior), possíveis causas das
+falhas registradas e uma recomendação prática para o time de qualidade.
+
+Requer uma chave da Groq (gratuita em [console.groq.com](https://console.groq.com))
+definida no `.env` como `GROQ_API_KEY` (ou `OPENAI_API_KEY`, nome já usado
+por `coding.py`). **Sem a chave configurada, o botão continua aparecendo,
+mas mostra uma mensagem de erro explicando o que falta** — o resto do site
+funciona normalmente.
+
 ## 🛡️ Vantagens vs ESP32+Firebase
 
 | Característica | ESP32+Firebase | Raspberry+SQLite |

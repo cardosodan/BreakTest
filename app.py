@@ -78,6 +78,37 @@ except Exception as e:
     EXCEL_IMPORT_ERROR = str(e)
 
 
+# Diagnostico automatico via IA (Groq) - reaproveita a mesma chave que ja
+# existia em .env (usada antes so pelo coding.py).
+IA_IMPORT_ERROR = ''
+
+try:
+
+    from dotenv import load_dotenv
+
+    load_dotenv()
+
+    from groq import Groq
+
+    _groq_api_key = os.environ.get('GROQ_API_KEY') or os.environ.get('OPENAI_API_KEY')
+
+    if not _groq_api_key:
+
+        raise RuntimeError('Defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.')
+
+    groq_client = Groq(api_key=_groq_api_key)
+
+    IA_AVAILABLE = True
+
+except Exception as e:
+
+    IA_AVAILABLE = False
+
+    IA_IMPORT_ERROR = str(e)
+
+    groq_client = None
+
+
 
 app = Flask(__name__)
 
@@ -404,6 +435,94 @@ def build_by_model_rows(tests):
         rows.append([m, str(len(vals)), f'{sum(vals) / len(vals):.2f}'.replace('.', ',')])
 
     return rows
+
+
+
+def gerar_diagnostico_ia(tests):
+
+    """Monta o contexto estatistico e pede um diagnostico tecnico a Groq."""
+
+    stats = compute_descriptive_stats(tests)
+
+    if not stats:
+
+        return None
+
+    modelo_rows = build_by_model_rows(tests)
+
+    falhas = [t for t in tests if t.get('status') == 'failed']
+
+    linhas_modelo = '\n'.join(
+        f"- {linha[0]}: {linha[1]} ensaio(s), media de {linha[2]} ciclos"
+        for linha in modelo_rows
+    ) or 'Sem dados suficientes por modelo.'
+
+    linhas_falhas = '\n'.join(
+        f"- Ensaio #{t['id']} (modelo {t['modelo']}, lote {t['lote']}): "
+        f"{t['cycles'] or 0} ciclos, motivo: {t.get('error_message') or 'nao informado'}"
+        for t in falhas[:15]
+    ) or 'Nenhum ensaio marcado como falha no conjunto atual.'
+
+    contexto = f"""Dados estatisticos de ensaios destrutivos de contatoras eletricas (ciclos ate falha):
+- Total de ensaios: {stats['n']}
+- Media de ciclos: {stats['mean']:.2f}
+- Mediana: {stats['median']:.2f}
+- Desvio padrao: {stats['std']:.2f}
+- Variancia: {stats['variance']:.2f}
+- Moda: {stats['mode']}
+- Minimo: {stats['min']}
+- Maximo: {stats['max']}
+
+Media de ciclos por modelo:
+{linhas_modelo}
+
+Ensaios marcados como falha:
+{linhas_falhas}
+"""
+
+    resposta = groq_client.chat.completions.create(
+
+        model="llama-3.3-70b-versatile",
+
+        messages=[
+
+            {
+
+                "role": "system",
+
+                "content": (
+
+                    "Voce e um engenheiro de qualidade especialista em ensaios "
+                    "destrutivos de contatores/contatoras eletricas de potencia. "
+                    "Analise os dados estatisticos fornecidos e escreva um "
+                    "diagnostico tecnico em portugues do Brasil, direto e objetivo "
+                    "(4 a 6 frases, sem usar Markdown), destacando: (1) se o "
+                    "desempenho geral parece consistente (baixa dispersao) ou "
+                    "irregular (alta dispersao), (2) se algum modelo se destaca "
+                    "(pra melhor ou pra pior) frente aos demais, (3) possiveis "
+                    "causas para as falhas registradas, se houver, e (4) uma "
+                    "recomendacao pratica pro time de qualidade. Nao invente "
+                    "numeros que nao foram fornecidos no contexto."
+
+                ),
+
+            },
+
+            {
+
+                "role": "user",
+
+                "content": contexto,
+
+            },
+
+        ],
+
+        temperature=0.4,
+
+    )
+
+    return resposta.choices[0].message.content
 
 
 
@@ -950,6 +1069,48 @@ def get_statistics():
     conn.close()
 
     return jsonify({'general': stats, 'by_model': by_model})
+
+
+
+@app.route('/api/diagnostico')
+
+def get_diagnostico():
+
+    if not IA_AVAILABLE:
+
+        return jsonify({
+
+            'error': 'Diagnostico com IA nao disponivel neste servidor.',
+
+            'install': 'pip install groq python-dotenv, e defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.',
+
+            'detail': IA_IMPORT_ERROR or 'nao configurado',
+
+        }), 503
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM tests WHERE status IN ('completed','stopped','failed') ORDER BY created_at DESC")
+
+    tests = [dict(row) for row in c.fetchall()]
+
+    conn.close()
+
+    if not tests:
+
+        return jsonify({'error': 'Sem dados suficientes para gerar um diagnostico.'}), 400
+
+    try:
+
+        texto = gerar_diagnostico_ia(tests)
+
+    except Exception as e:
+
+        return jsonify({'error': 'Falha ao consultar o servico de IA.', 'detail': str(e)}), 502
+
+    return jsonify({'diagnostico': texto})
 
 
 
