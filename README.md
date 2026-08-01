@@ -65,7 +65,8 @@ contatora_test_jig/
 │   ├── base.html
 │   ├── index.html           # Tela de Teste
 │   ├── dashboard.html       # Tela de Estatísticas
-│   └── history.html         # Tela de Histórico
+│   ├── history.html         # Tela de Histórico
+│   └── experimentos.html    # Tela de Experimentos
 ├── static/                   # CSS, JS, relatórios
 │   ├── css/style.css
 │   ├── js/app.js
@@ -141,15 +142,23 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 
 ### Tabela `tests`
 - `id`: Identificador único
-- `modelo`: Modelo da contatora
+- `modelo`: Modelo/marca da contatora
 - `lote`: Número do lote
 - `cycles`: Ciclos realizados
 - `status`: pending/running/completed/stopped/failed
 - `start_time/end_time`: Timestamps
 - `error_message`: Descrição de falhas
+- `experimento_id`: Experimento ao qual o ensaio pertence (opcional, ver seção "Experimentos")
+- `diagnostico_ia`/`diagnostico_gerado_em`: Comentário da IA sobre este ensaio especificamente (cache)
 
 ### Tabela `readings` (opcional)
 - Leituras detalhadas dos sensores
+
+### Tabela `experimentos`
+- `id`, `nome`, `descricao`, `criado_em`
+
+### Tabela `diagnosticos_gerais`
+- Histórico de diagnósticos gerados pela IA (geral ou por experimento, ver `experimento_id`)
 
 ## 📊 Estatísticas Calculadas
 
@@ -209,6 +218,34 @@ direto no navegador:
 - **Badge por ensaio** (aba Histórico): cada ensaio mostra "Acima da média",
   "Dentro do esperado" ou "Abaixo da média" comparado à média de ciclos do
   mesmo modelo.
+
+## 🧪 Experimentos
+
+Nova aba **Experimentos** permite agrupar ensaios pra comparar resultados
+entre si, à parte do histórico geral:
+
+- **Criar um experimento** (nome + descrição opcional) na própria aba.
+- **Agrupar ensaios**: na aba Teste, ao preencher os dados da contatora
+  antes de iniciar o ensaio, há um seletor **"Agrupar em um experimento
+  (opcional)"** — escolha um experimento já criado (ou "+ Criar novo
+  experimento", que abre a aba Experimentos) e o ensaio fica marcado
+  automaticamente.
+- **Clicar num experimento** mostra, ao lado: estatísticas (média, mediana,
+  desvio padrão, total) calculadas **só** com os ensaios daquele
+  experimento, a tabela de ensaios agrupados, um botão de **Diagnóstico com
+  IA** (mesmo formato estruturado da aba Estatísticas, mas analisando só
+  aquele grupo) e botões de **exportar PDF/PNG/Excel** com os dados
+  filtrados pro experimento (o título do relatório inclui o nome do
+  experimento).
+- **Excluir um experimento** não apaga os ensaios — eles só deixam de
+  pertencer a ele e voltam a aparecer normalmente no histórico geral.
+
+### Marca da Contatora
+
+O campo antes era texto livre; agora é uma lista com as marcas mais
+conhecidas do mercado (Siemens, Schneider Electric, ABB, WEG, Eaton,
+Legrand, Chint, Mitsubishi Electric) + opção **"Outro (especificar)"**, que
+libera um campo de texto pra digitar qualquer outra marca/modelo.
 
 ## 🛡️ Vantagens vs ESP32+Firebase
 

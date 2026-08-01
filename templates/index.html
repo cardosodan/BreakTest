@@ -17,13 +17,35 @@
 
         <div class="grid-2">
             <div class="form-group">
-                <label for="modelo">Modelo da Contatora</label>
-                <input type="text" id="modelo" class="form-control" placeholder="Ex: LC1D09">
+                <label for="modelo">Marca da Contatora</label>
+                <select id="modelo" class="form-control" onchange="onModeloChange()">
+                    <option value="">Selecione a marca...</option>
+                    <option value="Siemens">Siemens</option>
+                    <option value="Schneider Electric">Schneider Electric</option>
+                    <option value="ABB">ABB</option>
+                    <option value="WEG">WEG</option>
+                    <option value="Eaton">Eaton</option>
+                    <option value="Legrand">Legrand</option>
+                    <option value="Chint">Chint</option>
+                    <option value="Mitsubishi Electric">Mitsubishi Electric</option>
+                    <option value="__outro__">Outro (especificar)</option>
+                </select>
+                <input type="text" id="modeloOutro" class="form-control hidden" placeholder="Digite a marca/modelo" style="margin-top: 0.5rem;">
             </div>
             <div class="form-group">
                 <label for="lote">Lote</label>
                 <input type="text" id="lote" class="form-control" placeholder="Ex: LOTE-2024-001">
             </div>
+        </div>
+
+        <div class="form-group">
+            <label for="experimento">Agrupar em um experimento (opcional)</label>
+            <select id="experimento" class="form-control">
+                <option value="">Nenhum</option>
+            </select>
+            <p style="margin-top: 0.5rem; font-size: 0.85rem;">
+                <a href="/experimentos" style="color: var(--amarelo);">+ Criar novo experimento</a>
+            </p>
         </div>
 
         <div class="text-center" style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
@@ -93,6 +115,7 @@ let startTime;
 let elapsedInterval;
 
 document.addEventListener('DOMContentLoaded', function() {
+    carregarExperimentos();
     fetch('/api/test/status')
         .then(r => r.json())
         .then(data => {
@@ -115,9 +138,44 @@ document.addEventListener('DOMContentLoaded', function() {
         });
 });
 
+function onModeloChange() {
+    const sel = document.getElementById('modelo');
+    const outro = document.getElementById('modeloOutro');
+    if (sel.value === '__outro__') {
+        outro.classList.remove('hidden');
+        outro.focus();
+    } else {
+        outro.classList.add('hidden');
+    }
+}
+
+function getModeloValue() {
+    const sel = document.getElementById('modelo');
+    if (sel.value === '__outro__') {
+        return document.getElementById('modeloOutro').value.trim();
+    }
+    return sel.value;
+}
+
+function carregarExperimentos() {
+    fetch('/api/experimentos')
+        .then(r => r.json())
+        .then(itens => {
+            const sel = document.getElementById('experimento');
+            if (!sel || !Array.isArray(itens)) return;
+            const atual = sel.value;
+            sel.innerHTML = '<option value="">Nenhum</option>' + itens.map(e =>
+                `<option value="${e.id}">${e.nome} (${e.total_testes} ensaio${e.total_testes === 1 ? '' : 's'})</option>`
+            ).join('');
+            sel.value = atual;
+        })
+        .catch(() => {});
+}
+
 function startTest() {
-    const modelo = document.getElementById('modelo').value.trim();
+    const modelo = getModeloValue();
     const lote = document.getElementById('lote').value.trim();
+    const experimentoId = document.getElementById('experimento').value || null;
 
     if (!modelo || !lote) {
         showAlert('Preencha modelo e lote antes de iniciar', 'error');
@@ -127,7 +185,7 @@ function startTest() {
     fetch('/api/test/start', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({modelo, lote})
+        body: JSON.stringify({modelo, lote, experimento_id: experimentoId})
     })
     .then(r => r.json())
     .then(data => {

@@ -294,15 +294,31 @@ def init_db():
 
     """)
 
+    c.execute("""
+
+        CREATE TABLE IF NOT EXISTS experimentos (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            nome TEXT NOT NULL,
+
+            descricao TEXT,
+
+            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+        )
+
+    """)
+
     conn.commit()
 
     conn.close()
 
 
 
-def _ensure_diagnostico_columns():
+def _ensure_colunas_extras():
 
-    """Adiciona colunas de diagnostico por ensaio em bancos ja existentes (ALTER TABLE)."""
+    """Adiciona colunas/tabelas novas em bancos ja existentes (ALTER TABLE guardado)."""
 
     conn = sqlite3.connect(DATABASE)
 
@@ -310,15 +326,27 @@ def _ensure_diagnostico_columns():
 
     c.execute("PRAGMA table_info(tests)")
 
-    colunas_existentes = {row[1] for row in c.fetchall()}
+    colunas_tests = {row[1] for row in c.fetchall()}
 
-    if 'diagnostico_ia' not in colunas_existentes:
+    if 'diagnostico_ia' not in colunas_tests:
 
         c.execute("ALTER TABLE tests ADD COLUMN diagnostico_ia TEXT")
 
-    if 'diagnostico_gerado_em' not in colunas_existentes:
+    if 'diagnostico_gerado_em' not in colunas_tests:
 
         c.execute("ALTER TABLE tests ADD COLUMN diagnostico_gerado_em TIMESTAMP")
+
+    if 'experimento_id' not in colunas_tests:
+
+        c.execute("ALTER TABLE tests ADD COLUMN experimento_id INTEGER")
+
+    c.execute("PRAGMA table_info(diagnosticos_gerais)")
+
+    colunas_diag = {row[1] for row in c.fetchall()}
+
+    if 'experimento_id' not in colunas_diag:
+
+        c.execute("ALTER TABLE diagnosticos_gerais ADD COLUMN experimento_id INTEGER")
 
     conn.commit()
 
@@ -330,7 +358,7 @@ def _ensure_diagnostico_columns():
 # pelo bloco "if __name__ == '__main__'".
 init_db()
 
-_ensure_diagnostico_columns()
+_ensure_colunas_extras()
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
@@ -1061,6 +1089,8 @@ def start_test():
 
     lote = data.get('lote', '')
 
+    experimento_id = data.get('experimento_id') or None
+
 
 
     if not modelo or not lote:
@@ -1089,9 +1119,9 @@ def start_test():
 
         c.execute(
 
-            "INSERT INTO tests (modelo, lote, status, start_time, cycles) VALUES (?, ?, 'running', ?, 0)",
+            "INSERT INTO tests (modelo, lote, status, start_time, cycles, experimento_id) VALUES (?, ?, 'running', ?, 0, ?)",
 
-            (modelo, lote, datetime.datetime.now()),
+            (modelo, lote, datetime.datetime.now(), experimento_id),
 
         )
 
@@ -1279,15 +1309,7 @@ def get_comentario_teste(test_id):
 
     if not IA_AVAILABLE:
 
-        return jsonify({
-
-            'error': 'Diagnostico com IA nao disponivel neste servidor.',
-
-            'install': 'pip install groq python-dotenv, e defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.',
-
-            'detail': IA_IMPORT_ERROR or 'nao configurado',
-
-        }), 503
+        return _erro_ia_indisponivel()
 
     conn = get_db()
 
@@ -1371,21 +1393,69 @@ def get_statistics():
 
 
 
+def _erro_ia_indisponivel():
+
+    return jsonify({
+
+        'error': 'Diagnostico com IA nao disponivel neste servidor.',
+
+        'install': 'pip install groq python-dotenv, e defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.',
+
+        'detail': IA_IMPORT_ERROR or 'nao configurado',
+
+    }), 503
+
+
+
+def _gerar_e_salvar_diagnostico(tests, experimento_id=None):
+
+    """Gera o diagnostico via IA e salva no historico (geral ou de um experimento)."""
+
+    diagnostico = gerar_diagnostico_ia(tests)
+
+    if not diagnostico:
+
+        return None
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+        "INSERT INTO diagnosticos_gerais (status, resumo, pontos_chave, recomendacao, total_ensaios, experimento_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            diagnostico['status'],
+            diagnostico['resumo'],
+            json.dumps(diagnostico['pontos_chave'], ensure_ascii=False),
+            diagnostico['recomendacao'],
+            len(tests),
+            experimento_id,
+        ),
+    )
+
+    conn.commit()
+
+    novo_id = c.lastrowid
+
+    c.execute("SELECT gerado_em FROM diagnosticos_gerais WHERE id=?", (novo_id,))
+
+    gerado_em = c.fetchone()['gerado_em']
+
+    conn.close()
+
+    diagnostico['gerado_em'] = gerado_em
+
+    return diagnostico
+
+
+
 @app.route('/api/diagnostico')
 
 def get_diagnostico():
 
     if not IA_AVAILABLE:
 
-        return jsonify({
-
-            'error': 'Diagnostico com IA nao disponivel neste servidor.',
-
-            'install': 'pip install groq python-dotenv, e defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.',
-
-            'detail': IA_IMPORT_ERROR or 'nao configurado',
-
-        }), 503
+        return _erro_ia_indisponivel()
 
     conn = get_db()
 
@@ -1403,7 +1473,7 @@ def get_diagnostico():
 
     try:
 
-        diagnostico = gerar_diagnostico_ia(tests)
+        diagnostico = _gerar_e_salvar_diagnostico(tests)
 
     except Exception as e:
 
@@ -1412,33 +1482,6 @@ def get_diagnostico():
     if not diagnostico:
 
         return jsonify({'error': 'Sem dados suficientes para gerar um diagnostico.'}), 400
-
-    conn = get_db()
-
-    c = conn.cursor()
-
-    c.execute(
-        "INSERT INTO diagnosticos_gerais (status, resumo, pontos_chave, recomendacao, total_ensaios) VALUES (?, ?, ?, ?, ?)",
-        (
-            diagnostico['status'],
-            diagnostico['resumo'],
-            json.dumps(diagnostico['pontos_chave'], ensure_ascii=False),
-            diagnostico['recomendacao'],
-            len(tests),
-        ),
-    )
-
-    conn.commit()
-
-    novo_id = c.lastrowid
-
-    c.execute("SELECT gerado_em FROM diagnosticos_gerais WHERE id=?", (novo_id,))
-
-    gerado_em = c.fetchone()['gerado_em']
-
-    conn.close()
-
-    diagnostico['gerado_em'] = gerado_em
 
     return jsonify(diagnostico)
 
@@ -1452,7 +1495,7 @@ def get_diagnostico_historico():
 
     c = conn.cursor()
 
-    c.execute("SELECT * FROM diagnosticos_gerais ORDER BY gerado_em DESC LIMIT 20")
+    c.execute("SELECT * FROM diagnosticos_gerais WHERE experimento_id IS NULL ORDER BY gerado_em DESC LIMIT 20")
 
     itens = []
 
@@ -1476,6 +1519,292 @@ def get_diagnostico_historico():
 
 
 
+@app.route('/experimentos')
+
+def pagina_experimentos():
+
+    return render_template('experimentos.html')
+
+
+
+@app.route('/api/experimentos', methods=['GET', 'POST'])
+
+def experimentos():
+
+    if request.method == 'POST':
+
+        data = request.json or {}
+
+        nome = (data.get('nome') or '').strip()
+
+        descricao = (data.get('descricao') or '').strip()
+
+        if not nome:
+
+            return jsonify({'error': 'Nome do experimento e obrigatorio'}), 400
+
+        conn = get_db()
+
+        c = conn.cursor()
+
+        c.execute("INSERT INTO experimentos (nome, descricao) VALUES (?, ?)", (nome, descricao))
+
+        novo_id = c.lastrowid
+
+        conn.commit()
+
+        c.execute("SELECT * FROM experimentos WHERE id=?", (novo_id,))
+
+        item = dict(c.fetchone())
+
+        conn.close()
+
+        item['total_testes'] = 0
+
+        return jsonify(item)
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("""
+
+        SELECT e.*, COUNT(t.id) as total_testes
+
+        FROM experimentos e
+
+        LEFT JOIN tests t ON t.experimento_id = e.id
+
+        GROUP BY e.id
+
+        ORDER BY e.criado_em DESC
+
+    """)
+
+    itens = [dict(row) for row in c.fetchall()]
+
+    conn.close()
+
+    return jsonify(itens)
+
+
+
+@app.route('/api/experimentos/<int:experimento_id>')
+
+def get_experimento(experimento_id):
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM experimentos WHERE id=?", (experimento_id,))
+
+    row = c.fetchone()
+
+    if row is None:
+
+        conn.close()
+
+        return jsonify({'error': 'Experimento nao encontrado'}), 404
+
+    experimento = dict(row)
+
+    c.execute("SELECT * FROM tests WHERE experimento_id=? ORDER BY created_at DESC", (experimento_id,))
+
+    experimento['tests'] = [dict(r) for r in c.fetchall()]
+
+    conn.close()
+
+    return jsonify(experimento)
+
+
+
+@app.route('/api/experimentos/<int:experimento_id>', methods=['DELETE'])
+
+def delete_experimento(experimento_id):
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("UPDATE tests SET experimento_id=NULL WHERE experimento_id=?", (experimento_id,))
+
+    c.execute("DELETE FROM experimentos WHERE id=?", (experimento_id,))
+
+    conn.commit()
+
+    conn.close()
+
+    return jsonify({'success': True})
+
+
+
+def _tests_do_experimento(experimento_id):
+
+    """Ensaios finalizados de um experimento (usado por estatisticas/diagnostico/relatorio)."""
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+
+        "SELECT * FROM tests WHERE experimento_id=? AND status IN ('completed','stopped','failed') ORDER BY created_at DESC",
+
+        (experimento_id,),
+
+    )
+
+    tests = [dict(r) for r in c.fetchall()]
+
+    conn.close()
+
+    return tests
+
+
+
+@app.route('/api/experimentos/<int:experimento_id>/estatisticas')
+
+def get_estatisticas_experimento(experimento_id):
+
+    tests = _tests_do_experimento(experimento_id)
+
+    return jsonify({
+
+        'stats': compute_descriptive_stats(tests),
+
+        'by_model': build_by_model_rows(tests),
+
+        'by_lote': build_by_lote_rows(tests),
+
+        'total': len(tests),
+
+    })
+
+
+
+@app.route('/api/experimentos/<int:experimento_id>/diagnostico')
+
+def get_diagnostico_experimento(experimento_id):
+
+    if not IA_AVAILABLE:
+
+        return _erro_ia_indisponivel()
+
+    tests = _tests_do_experimento(experimento_id)
+
+    if not tests:
+
+        return jsonify({'error': 'Sem dados suficientes para gerar um diagnostico.'}), 400
+
+    try:
+
+        diagnostico = _gerar_e_salvar_diagnostico(tests, experimento_id=experimento_id)
+
+    except Exception as e:
+
+        return jsonify({'error': 'Falha ao consultar o servico de IA.', 'detail': str(e)}), 502
+
+    if not diagnostico:
+
+        return jsonify({'error': 'Sem dados suficientes para gerar um diagnostico.'}), 400
+
+    return jsonify(diagnostico)
+
+
+
+@app.route('/api/experimentos/<int:experimento_id>/report/<format>')
+
+def generate_experimento_report(experimento_id, format):
+
+    if format not in ['pdf', 'png', 'xlsx']:
+
+        return jsonify({'error': 'Formato invalido'}), 400
+
+    erro = _erro_pacote_relatorio(format)
+
+    if erro:
+
+        return erro
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT nome FROM experimentos WHERE id=?", (experimento_id,))
+
+    row = c.fetchone()
+
+    if row is None:
+
+        conn.close()
+
+        return jsonify({'error': 'Experimento nao encontrado'}), 404
+
+    nome_experimento = row['nome']
+
+    conn.close()
+
+    tests = _tests_do_experimento(experimento_id)
+
+    if not tests:
+
+        return jsonify({'error': 'Sem dados'}), 400
+
+    timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+
+    titulo_extra = f'Experimento: {nome_experimento}'
+
+    if format == 'pdf':
+
+        return generate_pdf(tests, timestamp, titulo_extra=titulo_extra, experimento_id=experimento_id)
+
+    elif format == 'xlsx':
+
+        return generate_xlsx(tests, timestamp, titulo_extra=titulo_extra, experimento_id=experimento_id)
+
+    else:
+
+        return generate_png(tests, timestamp, titulo_extra=titulo_extra, experimento_id=experimento_id)
+
+
+
+def _erro_pacote_relatorio(format):
+
+    """None se o formato tem os pacotes necessarios instalados, senao (jsonify, status)."""
+
+    if format == 'xlsx':
+
+        if EXCEL_AVAILABLE:
+
+            return None
+
+        return jsonify({
+
+            'error': 'Pacote openpyxl nao encontrado neste Python.',
+
+            'install': 'pip install openpyxl',
+
+            'detail': EXCEL_IMPORT_ERROR or 'import falhou',
+
+        }), 503
+
+    if REPORTS_AVAILABLE:
+
+        return None
+
+    return jsonify({
+
+        'error': 'Pacotes matplotlib e reportlab nao encontrados neste Python.',
+
+        'install': 'pip install matplotlib reportlab',
+
+        'detail': REPORT_IMPORT_ERROR or 'import falhou',
+
+    }), 503
+
+
+
 @app.route('/api/report/<format>')
 
 def generate_report(format):
@@ -1484,33 +1813,11 @@ def generate_report(format):
 
         return jsonify({'error': 'Formato invalido'}), 400
 
-    if format == 'xlsx':
+    erro = _erro_pacote_relatorio(format)
 
-        if not EXCEL_AVAILABLE:
+    if erro:
 
-            return jsonify({
-
-                'error': 'Pacote openpyxl nao encontrado neste Python.',
-
-                'install': 'pip install openpyxl',
-
-                'detail': EXCEL_IMPORT_ERROR or 'import falhou',
-
-            }), 503
-
-    elif not REPORTS_AVAILABLE:
-
-        return jsonify({
-
-            'error': 'Pacotes matplotlib e reportlab nao encontrados neste Python.',
-
-            'install': 'pip install matplotlib reportlab',
-
-            'detail': REPORT_IMPORT_ERROR or 'import falhou',
-
-        }), 503
-
-
+        return erro
 
     conn = get_db()
 
@@ -1548,15 +1855,21 @@ def generate_report(format):
 
 
 
-def obter_ultimo_diagnostico_geral():
+def obter_ultimo_diagnostico_geral(experimento_id=None):
 
-    """Ultimo diagnostico de IA salvo (gerado pela aba Estatisticas) - usado nos relatorios."""
+    """Ultimo diagnostico de IA salvo (geral, ou de um experimento especifico) - usado nos relatorios."""
 
     conn = get_db()
 
     c = conn.cursor()
 
-    c.execute("SELECT * FROM diagnosticos_gerais ORDER BY gerado_em DESC LIMIT 1")
+    if experimento_id is None:
+
+        c.execute("SELECT * FROM diagnosticos_gerais WHERE experimento_id IS NULL ORDER BY gerado_em DESC LIMIT 1")
+
+    else:
+
+        c.execute("SELECT * FROM diagnosticos_gerais WHERE experimento_id=? ORDER BY gerado_em DESC LIMIT 1", (experimento_id,))
 
     row = c.fetchone()
 
@@ -1582,7 +1895,7 @@ def obter_ultimo_diagnostico_geral():
 _STATUS_LABEL_DIAGNOSTICO = {'normal': 'Normal', 'atencao': 'Atenção', 'critico': 'Crítico'}
 
 
-def generate_xlsx(tests, timestamp):
+def generate_xlsx(tests, timestamp, titulo_extra=None, experimento_id=None):
 
     filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.xlsx')
 
@@ -1600,7 +1913,13 @@ def generate_xlsx(tests, timestamp):
 
     ws_resumo.title = 'Resumo'
 
-    ws_resumo.append(['Relatório de ensaios destrutivos - BreakTest'])
+    titulo = 'Relatório de ensaios destrutivos - BreakTest'
+
+    if titulo_extra:
+
+        titulo += f' — {titulo_extra}'
+
+    ws_resumo.append([titulo])
 
     ws_resumo['A1'].font = Font(bold=True, size=14, color='104378')
 
@@ -1684,7 +2003,7 @@ def generate_xlsx(tests, timestamp):
 
         ws_tests.column_dimensions[get_column_letter(i)].width = w
 
-    diagnostico = obter_ultimo_diagnostico_geral()
+    diagnostico = obter_ultimo_diagnostico_geral(experimento_id)
 
     ws_ia = wb.create_sheet('Diagnóstico IA')
 
@@ -1737,7 +2056,7 @@ def generate_xlsx(tests, timestamp):
 
 
 
-def generate_pdf(tests, timestamp):
+def generate_pdf(tests, timestamp, titulo_extra=None, experimento_id=None):
 
     filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.pdf')
 
@@ -1853,7 +2172,13 @@ def generate_pdf(tests, timestamp):
 
     # ReportLab/Helvetica: evitar travessão Unicode (U+2014); usar hífen ASCII
 
-    title_para = Paragraph('Relatório de ensaios destrutivos', title_style)
+    titulo_texto = 'Relatório de ensaios destrutivos'
+
+    if titulo_extra:
+
+        titulo_texto += f' — {titulo_extra}'
+
+    title_para = Paragraph(titulo_texto, title_style)
 
     sub_para = Paragraph(
 
@@ -2039,7 +2364,7 @@ def generate_pdf(tests, timestamp):
 
 
 
-    diagnostico = obter_ultimo_diagnostico_geral()
+    diagnostico = obter_ultimo_diagnostico_geral(experimento_id)
 
     elements.append(Paragraph('Diagnóstico Automático (IA)', h2))
 
@@ -2231,7 +2556,7 @@ def generate_pdf(tests, timestamp):
 
 
 
-def generate_png(tests, timestamp):
+def generate_png(tests, timestamp, titulo_extra=None, experimento_id=None):
 
     filepath = os.path.join(REPORTS_DIR, f'relatorio_{timestamp}.png')
 
@@ -2281,15 +2606,21 @@ def generate_png(tests, timestamp):
 
     ax_header.set_facecolor('#eef1f5')
 
+    titulo_texto = 'Relatório de ensaios destrutivos'
+
+    if titulo_extra:
+
+        titulo_texto += f' — {titulo_extra}'
+
     ax_header.text(
 
         0.05,
 
         0.88,
 
-        'Relatório de ensaios destrutivos',
+        titulo_texto,
 
-        fontsize=15,
+        fontsize=13 if titulo_extra else 15,
 
         fontweight='bold',
 
@@ -2447,7 +2778,7 @@ def generate_png(tests, timestamp):
 
     ax_diag.axis('off')
 
-    diagnostico = obter_ultimo_diagnostico_geral()
+    diagnostico = obter_ultimo_diagnostico_geral(experimento_id)
 
     ax_diag.text(
 
