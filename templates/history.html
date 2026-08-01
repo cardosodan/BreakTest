@@ -424,6 +424,13 @@ function viewTest(id) {
 
 
 
+            ${test.status === 'failed' ? `
+            <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
+                <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem; margin-bottom: 0.5rem;">Categoria da falha</label>
+                <div id="categoriaFalhaArea"></div>
+            </div>
+            ` : ''}
+
             <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
 
                 <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem; margin-bottom: 0.5rem;">Comentário da IA</label>
@@ -441,6 +448,84 @@ function viewTest(id) {
     document.getElementById('viewModal').classList.add('active');
 
     renderComentarioIa(test);
+
+    if (test.status === 'failed') renderCategoriaFalha(test);
+
+}
+
+
+
+function renderCategoriaFalha(test) {
+
+    const area = document.getElementById('categoriaFalhaArea');
+
+    if (!area) return;
+
+    if (test.categoria_falha) {
+
+        area.innerHTML = `
+
+            <span class="badge badge-danger">${escapeHtml(test.categoria_falha)}</span>
+
+            <button class="btn btn-sm btn-secondary" onclick="classificarFalha(${test.id}, true)" style="margin-left: 0.5rem;">Reclassificar</button>
+
+        `;
+
+    } else {
+
+        area.innerHTML = `<button class="btn btn-sm btn-primary" onclick="classificarFalha(${test.id}, false)">Classificar automaticamente</button>`;
+
+    }
+
+}
+
+
+
+function classificarFalha(id, regenerar) {
+
+    const area = document.getElementById('categoriaFalhaArea');
+
+    if (!area) return;
+
+    area.innerHTML = '<p style="color: var(--texto-secundario); font-size: 0.9rem;">Consultando IA...</p>';
+
+    fetch(`/api/test/${id}/classificar-falha${regenerar ? '?regenerar=1' : ''}`)
+
+        .then(async r => {
+
+            const data = await r.json().catch(() => ({}));
+
+            if (r.ok && data.categoria) {
+
+                const t = allTests.find(x => x.id === id);
+
+                if (t) t.categoria_falha = data.categoria;
+
+                area.innerHTML = `
+
+                    <span class="badge badge-danger">${escapeHtml(data.categoria)}</span>
+
+                    <button class="btn btn-sm btn-secondary" onclick="classificarFalha(${id}, true)" style="margin-left: 0.5rem;">Reclassificar</button>
+
+                `;
+
+            } else {
+
+                let msg = data.error || 'Erro ao classificar.';
+
+                if (data.install) msg += ` (${data.install})`;
+
+                area.innerHTML = `<p style="color: var(--erro); font-size: 0.85rem;">${escapeHtml(msg)}</p>`;
+
+            }
+
+        })
+
+        .catch(() => {
+
+            area.innerHTML = '<p style="color: var(--erro); font-size: 0.85rem;">Não foi possível conectar ao servidor.</p>';
+
+        });
 
 }
 

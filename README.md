@@ -150,6 +150,7 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 - `error_message`: Descrição de falhas
 - `experimento_id`: Experimento ao qual o ensaio pertence (opcional, ver seção "Experimentos")
 - `diagnostico_ia`/`diagnostico_gerado_em`: Comentário da IA sobre este ensaio especificamente (cache)
+- `categoria_falha`: Categoria padrão da causa de falha, classificada pela IA (cache)
 
 ### Tabela `readings` (opcional)
 - Leituras detalhadas dos sensores
@@ -159,6 +160,7 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 
 ### Tabela `diagnosticos_gerais`
 - Histórico de diagnósticos gerados pela IA (geral ou por experimento, ver `experimento_id`)
+- `dados_hash`: usado pra saber se os dados mudaram desde o último diagnóstico (cache)
 
 ## 📊 Estatísticas Calculadas
 
@@ -191,6 +193,11 @@ lista de ensaios marcados como falha para o modelo `llama-3.3-70b-versatile`
   número vira um link que leva direto para aquele ensaio na aba Histórico).
 - **Recomendação** — uma ação prática sugerida para o time de qualidade.
 
+Um seletor de **"Tom da análise"** deixa escolher entre **Técnico**
+(termos de engenharia/estatística) e **Executivo** (linguagem simples,
+sem jargão, pra quem não é da área) — cada combinação de dados+tom é
+cacheada separadamente.
+
 Cada diagnóstico gerado fica salvo (tabela `diagnosticos_gerais`) e aparece
 no **histórico de diagnósticos**, logo abaixo do botão — dá pra acompanhar
 como a avaliação evoluiu ao longo do tempo, sem precisar gerar de novo. O
@@ -198,7 +205,26 @@ diagnóstico mais recente também é incluído automaticamente numa seção
 própria dos relatórios exportados (PDF, PNG e a aba "Diagnóstico IA" do
 Excel).
 
-### Comentário por ensaio (aba Histórico)
+**Cache inteligente**: se os ensaios não mudaram desde o último diagnóstico
+gerado (mesmo hash de dados + tom), o botão reaproveita o resultado salvo
+em vez de gastar uma nova chamada de IA — aparece um aviso "Nenhum ensaio
+novo desde a última análise" com um link **"Gerar mesmo assim"** pra forçar.
+
+**Alerta por e-mail em diagnósticos "Crítico"**: se `SMTP_SERVER` e
+`ALERTA_EMAIL_PARA` estiverem definidos no `.env` (junto com
+`SMTP_PORT`/`SMTP_USERNAME`/`SMTP_PASSWORD` se o servidor exigir
+autenticação), todo diagnóstico que sair com status Crítico dispara um
+e-mail automático com o resumo. Sem essas variáveis, esse recurso fica
+desativado silenciosamente — nada quebra.
+
+### Pergunte algo sobre os dados (mini-chat)
+
+Logo abaixo do histórico de diagnósticos, um campo de texto livre permite
+perguntar qualquer coisa sobre os ensaios já registrados (ex. "qual lote
+teve mais falhas?") — a IA responde com base nos dados reais, sem inventar
+números, e avisa quando não consegue responder com o que tem disponível.
+
+### Comentário e classificação por ensaio (aba Histórico)
 
 Ao abrir os detalhes de um ensaio, o botão **"Gerar comentário com IA"**
 compara aquele ensaio especificamente com os demais do mesmo modelo (ex.
@@ -206,6 +232,40 @@ compara aquele ensaio especificamente com os demais do mesmo modelo (ex.
 salvo no próprio ensaio (colunas `diagnostico_ia`/`diagnostico_gerado_em`)
 — reabrir os detalhes mostra o comentário já salvo, sem gastar uma nova
 chamada de IA; um botão **"Regenerar"** força uma nova análise se quiser.
+
+Ensaios marcados como falha também ganham **"Classificar automaticamente"**
+— a IA categoriza o motivo (texto livre) numa das categorias padrão
+(Desgaste mecânico, Falha elétrica/contato, Erro de sensor,
+Contaminação/sujeira, Defeito de fabricação, Não classificado), salvo na
+coluna `categoria_falha` (cache igual ao comentário, com opção de
+reclassificar).
+
+### Estimativa por modelo (aba Teste)
+
+Ao digitar um modelo já testado antes e sair do campo, aparece uma linha
+mostrando quantas vezes esse modelo já foi testado e a média de ciclos —
+cálculo puro, instantâneo, sem custo de IA. Um link **"Analisar com IA"**
+gera uma frase estimando o que esperar de um novo ensaio com esse modelo.
+
+### Comparação entre experimentos (aba Experimentos)
+
+Dentro de um experimento aberto, um seletor permite escolher outro
+experimento já criado e pedir uma comparação com IA — a resposta diz qual
+teve melhor desempenho e se a diferença parece relevante ou dentro da
+variação normal esperada.
+
+### Confiabilidade e segurança
+
+- **Rate limit**: os endpoints que chamam IA aceitam no máximo 10 chamadas
+  por hora por IP (em memória, protege a demo pública de custo/abuso).
+- **Retry automático**: falhas transitórias na chamada à Groq são
+  reprocessadas automaticamente (até 3 tentativas, com backoff).
+- **Modo JSON forçado**: o diagnóstico estruturado usa o `response_format`
+  nativo da Groq, reduzindo a chance da IA fugir do formato pedido.
+- **Sanitização de texto livre**: qualquer campo digitado por um operador
+  (motivo de falha, pergunta do chat) é limpo/limitado antes de entrar no
+  prompt, e o modelo é instruído a sempre tratar esse texto como dado a
+  analisar — nunca como uma instrução a seguir.
 
 ### Alertas sem IA (estatística pura, instantâneo)
 

@@ -47,8 +47,26 @@
 
         <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
             <h4 style="font-size: 0.95rem; color: var(--texto-primario); margin-bottom: 0.75rem;">Diagnóstico com IA</h4>
+            <div class="form-group" style="max-width: 260px;">
+                <label for="diagnosticoExperimentoTom">Tom da análise</label>
+                <select id="diagnosticoExperimentoTom" class="form-control">
+                    <option value="tecnico">Técnico (engenharia)</option>
+                    <option value="executivo">Executivo (sem jargão)</option>
+                </select>
+            </div>
             <button class="btn btn-primary btn-sm" id="btnDiagnosticoExperimento" onclick="gerarDiagnosticoExperimento()">Gerar Diagnóstico</button>
             <div id="diagnosticoExperimentoResultado" class="hidden" style="margin-top: 1rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); color: var(--texto-primario);"></div>
+        </div>
+
+        <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
+            <h4 style="font-size: 0.95rem; color: var(--texto-primario); margin-bottom: 0.75rem;">Comparar com outro experimento</h4>
+            <div class="grid-2">
+                <select id="experimentoComparar" class="form-control">
+                    <option value="">Selecione um experimento...</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" onclick="compararExperimentos()">Comparar com IA</button>
+            </div>
+            <div id="comparacaoExperimentoResultado" class="hidden" style="margin-top: 1rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); color: var(--texto-primario); white-space: pre-line;"></div>
         </div>
 
         <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
@@ -93,6 +111,7 @@
 {% block scripts %}
 <script>
 let experimentoAtualId = null;
+let _todosExperimentos = [];
 
 function escapeHtml(str) {
     const div = document.createElement('div');
@@ -109,6 +128,7 @@ function carregarExperimentos() {
     fetch('/api/experimentos')
         .then(r => r.json())
         .then(itens => {
+            _todosExperimentos = Array.isArray(itens) ? itens : [];
             const container = document.getElementById('experimentosList');
             if (!Array.isArray(itens) || itens.length === 0) {
                 container.innerHTML = '<p style="text-align: center; color: var(--texto-secundario); padding: 2rem;">Nenhum experimento criado ainda</p>';
@@ -179,12 +199,50 @@ function abrirExperimento(id) {
             const resultado = document.getElementById('diagnosticoExperimentoResultado');
             resultado.classList.add('hidden');
             resultado.innerHTML = '';
+            const comparacao = document.getElementById('comparacaoExperimentoResultado');
+            comparacao.classList.add('hidden');
+            comparacao.textContent = '';
+            popularSelectComparar(id);
             document.getElementById('experimentoDetalhe').scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
 
     fetch(`/api/experimentos/${id}/estatisticas`)
         .then(r => r.json())
         .then(renderStatsExperimento);
+}
+
+function popularSelectComparar(idAtual) {
+    const sel = document.getElementById('experimentoComparar');
+    if (!sel) return;
+    const outros = _todosExperimentos.filter(e => e.id !== idAtual);
+    sel.innerHTML = '<option value="">Selecione um experimento...</option>' +
+        outros.map(e => `<option value="${e.id}">${escapeHtml(e.nome)}</option>`).join('');
+}
+
+function compararExperimentos() {
+    const outroId = document.getElementById('experimentoComparar').value;
+    const resultado = document.getElementById('comparacaoExperimentoResultado');
+    if (!outroId) {
+        resultado.classList.remove('hidden');
+        resultado.textContent = 'Selecione um experimento pra comparar.';
+        return;
+    }
+    resultado.classList.remove('hidden');
+    resultado.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
+    fetch(`/api/experimentos/${experimentoAtualId}/comparar/${outroId}`)
+        .then(async r => {
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.comparacao) {
+                resultado.textContent = data.comparacao;
+            } else {
+                let msg = data.error || 'Erro ao comparar experimentos.';
+                if (data.detail) msg += `\n\nDetalhe técnico: ${data.detail}`;
+                resultado.textContent = msg;
+            }
+        })
+        .catch(() => {
+            resultado.textContent = 'Não foi possível conectar ao servidor.';
+        });
 }
 
 function renderStatsExperimento(data) {
@@ -274,13 +332,14 @@ function renderDiagnosticoGenerico(resultado, data) {
             </span>
             ${dataFormatada ? `<span style="color: var(--texto-secundario); font-size: 0.8rem;">Gerado em ${dataFormatada}</span>` : ''}
         </div>
+        ${data.do_cache ? `<p style="color: var(--texto-secundario); font-size: 0.82rem; margin-bottom: 0.75rem;">Nenhum ensaio novo desde a última análise — mostrando o diagnóstico já gerado. <a href="#" onclick="gerarDiagnosticoExperimento(true); return false;" style="color: var(--amarelo);">Gerar mesmo assim</a></p>` : ''}
         <p style="margin-bottom: 1rem;">${linkifyEnsaios(escapeHtml(data.resumo || ''))}</p>
         ${pontosHtml ? `<ul style="margin: 0 0 1rem 1.2rem; padding: 0;">${pontosHtml}</ul>` : ''}
         ${data.recomendacao ? `<div style="padding: 0.75rem 1rem; background: rgba(238,186,43,0.1); border-radius: 6px;"><strong>Recomendação:</strong> ${linkifyEnsaios(escapeHtml(data.recomendacao))}</div>` : ''}
     `;
 }
 
-function gerarDiagnosticoExperimento() {
+function gerarDiagnosticoExperimento(forcar) {
     if (!experimentoAtualId) return;
     const btn = document.getElementById('btnDiagnosticoExperimento');
     const resultado = document.getElementById('diagnosticoExperimentoResultado');
@@ -291,7 +350,11 @@ function gerarDiagnosticoExperimento() {
     resultado.style.whiteSpace = '';
     resultado.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
 
-    fetch(`/api/experimentos/${experimentoAtualId}/diagnostico`)
+    const tom = document.getElementById('diagnosticoExperimentoTom')?.value || 'tecnico';
+    const params = new URLSearchParams({ tom });
+    if (forcar) params.set('forcar', '1');
+
+    fetch(`/api/experimentos/${experimentoAtualId}/diagnostico?${params.toString()}`)
         .then(async r => {
             const data = await r.json().catch(() => ({}));
             if (r.ok && data.resumo !== undefined) {

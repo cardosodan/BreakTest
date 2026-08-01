@@ -110,7 +110,14 @@
             diagnóstico técnico automático sobre desempenho, variações entre
             modelos e possíveis causas.
         </p>
-        <button class="btn btn-primary" id="btnDiagnostico" onclick="gerarDiagnostico()" style="margin-top: 1rem;">
+        <div class="form-group" style="max-width: 260px; margin-top: 1rem;">
+            <label for="diagnosticoTom">Tom da análise</label>
+            <select id="diagnosticoTom" class="form-control">
+                <option value="tecnico">Técnico (engenharia)</option>
+                <option value="executivo">Executivo (sem jargão)</option>
+            </select>
+        </div>
+        <button class="btn btn-primary" id="btnDiagnostico" onclick="gerarDiagnostico()" style="margin-top: 0.5rem;">
             Gerar Diagnóstico
         </button>
         <div id="diagnosticoResultado" class="hidden" style="margin-top: 1.5rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); color: var(--texto-primario);"></div>
@@ -120,6 +127,15 @@
             <div id="diagnosticoHistoricoLista">
                 <p style="color: var(--texto-secundario); font-size: 0.9rem;">Nenhum diagnóstico gerado ainda.</p>
             </div>
+        </div>
+
+        <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
+            <h4 style="font-size: 0.95rem; color: var(--texto-primario); margin-bottom: 0.75rem;">Pergunte algo sobre os dados</h4>
+            <div class="grid-2">
+                <input type="text" id="perguntaIaInput" class="form-control" placeholder="Ex: qual lote teve mais falhas?" onkeydown="if(event.key==='Enter')perguntarIa();">
+                <button class="btn btn-secondary" onclick="perguntarIa()">Perguntar</button>
+            </div>
+            <div id="perguntaIaResultado" class="hidden" style="margin-top: 1rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); color: var(--texto-primario); white-space: pre-line;"></div>
         </div>
     </div>
 
@@ -445,6 +461,7 @@ function renderDiagnostico(data) {
             </span>
             ${dataFormatada ? `<span style="color: var(--texto-secundario); font-size: 0.8rem;">Gerado em ${dataFormatada}</span>` : ''}
         </div>
+        ${data.do_cache ? `<p style="color: var(--texto-secundario); font-size: 0.82rem; margin-bottom: 0.75rem;">Nenhum ensaio novo desde a última análise — mostrando o diagnóstico já gerado. <a href="#" onclick="gerarDiagnostico(true); return false;" style="color: var(--amarelo);">Gerar mesmo assim</a></p>` : ''}
         <p style="margin-bottom: 1rem;">${linkifyEnsaios(escapeHtml(data.resumo || ''))}</p>
         ${pontosHtml ? `<ul style="margin: 0 0 1rem 1.2rem; padding: 0;">${pontosHtml}</ul>` : ''}
         ${data.recomendacao ? `<div style="padding: 0.75rem 1rem; background: rgba(238,186,43,0.1); border-radius: 6px;"><strong>Recomendação:</strong> ${linkifyEnsaios(escapeHtml(data.recomendacao))}</div>` : ''}
@@ -481,16 +498,21 @@ function carregarHistoricoDiagnosticos() {
         .catch(() => {});
 }
 
-function gerarDiagnostico() {
+function gerarDiagnostico(forcar) {
     const btn = document.getElementById('btnDiagnostico');
     const resultado = document.getElementById('diagnosticoResultado');
 
     btn.disabled = true;
     btn.textContent = 'Analisando...';
     resultado.classList.remove('hidden');
+    resultado.style.whiteSpace = '';
     resultado.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
 
-    fetch('/api/diagnostico')
+    const tom = document.getElementById('diagnosticoTom')?.value || 'tecnico';
+    const params = new URLSearchParams({ tom });
+    if (forcar) params.set('forcar', '1');
+
+    fetch(`/api/diagnostico?${params.toString()}`)
         .then(async r => {
             const data = await r.json().catch(() => ({}));
             if (r.ok && data.resumo !== undefined) {
@@ -512,6 +534,36 @@ function gerarDiagnostico() {
             btn.disabled = false;
             btn.textContent = 'Gerar Diagnóstico';
         });
+}
+
+function perguntarIa() {
+    const input = document.getElementById('perguntaIaInput');
+    const resultado = document.getElementById('perguntaIaResultado');
+    const pergunta = input.value.trim();
+
+    if (!pergunta) return;
+
+    resultado.classList.remove('hidden');
+    resultado.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
+
+    fetch('/api/diagnostico/perguntar', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ pergunta })
+    })
+    .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && data.resposta) {
+            resultado.textContent = data.resposta;
+        } else {
+            let msg = data.error || 'Erro ao consultar a IA.';
+            if (data.detail) msg += `\n\nDetalhe técnico: ${data.detail}`;
+            resultado.textContent = msg;
+        }
+    })
+    .catch(() => {
+        resultado.textContent = 'Não foi possível conectar ao servidor.';
+    });
 }
 
 loadData();

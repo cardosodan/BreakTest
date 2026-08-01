@@ -18,7 +18,8 @@
         <div class="grid-2">
             <div class="form-group">
                 <label for="modelo">Modelo da Contatora</label>
-                <input type="text" id="modelo" class="form-control" placeholder="Ex: LC1D09">
+                <input type="text" id="modelo" class="form-control" placeholder="Ex: LC1D09" onblur="carregarEstimativaModelo()">
+                <div id="estimativaModeloArea" class="hidden" style="margin-top: 0.5rem; font-size: 0.85rem; color: var(--texto-secundario);"></div>
             </div>
             <div class="form-group">
                 <label for="lote">Lote</label>
@@ -139,6 +140,47 @@ function carregarExperimentos() {
             sel.value = atual;
         })
         .catch(() => {});
+}
+
+function carregarEstimativaModelo() {
+    const modelo = document.getElementById('modelo').value.trim();
+    const area = document.getElementById('estimativaModeloArea');
+    if (!modelo) {
+        area.classList.add('hidden');
+        return;
+    }
+    fetch(`/api/modelo/${encodeURIComponent(modelo)}/estimativa`)
+        .then(r => r.json())
+        .then(dados => {
+            if (!dados.stats || dados.total === 0) {
+                area.classList.add('hidden');
+                return;
+            }
+            area.classList.remove('hidden');
+            area.innerHTML = `
+                Este modelo já foi testado ${dados.total} vez${dados.total === 1 ? '' : 'es'} antes
+                — média de ${dados.stats.mean.toFixed(1)} ciclos${dados.falhas ? `, ${dados.falhas} com falha` : ''}.
+                <a href="#" onclick="analisarEstimativaComIa('${modelo.replace(/'/g, "\\'")}'); return false;" style="color: var(--amarelo);">Analisar com IA</a>
+            `;
+        })
+        .catch(() => {});
+}
+
+function analisarEstimativaComIa(modelo) {
+    const area = document.getElementById('estimativaModeloArea');
+    area.textContent = 'Consultando o serviço de IA, aguarde alguns segundos...';
+    fetch(`/api/modelo/${encodeURIComponent(modelo)}/estimativa-ia`)
+        .then(async r => {
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.estimativa) {
+                area.textContent = data.estimativa;
+            } else {
+                area.textContent = data.error || 'Erro ao gerar estimativa.';
+            }
+        })
+        .catch(() => {
+            area.textContent = 'Não foi possível conectar ao servidor.';
+        });
 }
 
 function startTest() {
