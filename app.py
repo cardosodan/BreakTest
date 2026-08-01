@@ -2777,11 +2777,14 @@ def run_test_cycle(test_id):
 
 
 
-    # Tempo de cada fase do ciclo (em segundos)
+    # Tempo de cada fase do ciclo (em segundos) - só afeta o modo simulação
+    # (CONTATORA_BUILTIN_CYCLE=1, usado na demo/site sem hardware). O tempo real de
+    # ciclo do relé físico é outro parâmetro, TEMPO_CICLO em hardware/raspberry_pi.py,
+    # e não é alterado por isto.
 
-    TEMPO_ACIONAMENTO = 0.5   # Tempo que fica ligado
+    TEMPO_ACIONAMENTO = 0.03   # Tempo que fica ligado
 
-    TEMPO_DESACIONAMENTO = 0.5  # Tempo que fica desligado
+    TEMPO_DESACIONAMENTO = 0.03  # Tempo que fica desligado
 
 
 
