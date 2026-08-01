@@ -7,6 +7,8 @@
         <p style="color: var(--texto-secundario);">Dados estatísticos dos ensaios realizados conforme parâmetros normativos</p>
     </div>
 
+    <div id="alertaTendencia" class="alert alert-warning hidden"></div>
+
     <div class="grid-4" id="statsGrid">
         <div class="stat-card">
             <div class="stat-header">
@@ -111,7 +113,14 @@
         <button class="btn btn-primary" id="btnDiagnostico" onclick="gerarDiagnostico()" style="margin-top: 1rem;">
             Gerar Diagnóstico
         </button>
-        <div id="diagnosticoResultado" class="hidden" style="margin-top: 1.5rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); white-space: pre-line; color: var(--texto-primario);"></div>
+        <div id="diagnosticoResultado" class="hidden" style="margin-top: 1.5rem; padding: 1rem; background: var(--cartao-hover); border-radius: 8px; border-left: 4px solid var(--amarelo); color: var(--texto-primario);"></div>
+
+        <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--borda);">
+            <h4 style="font-size: 0.95rem; color: var(--texto-primario); margin-bottom: 0.75rem;">Histórico de diagnósticos</h4>
+            <div id="diagnosticoHistoricoLista">
+                <p style="color: var(--texto-secundario); font-size: 0.9rem;">Nenhum diagnóstico gerado ainda.</p>
+            </div>
+        </div>
     </div>
 
     <div class="card">
@@ -195,7 +204,50 @@ function loadData() {
         updateTable(byDate);
         _testsForChart = finished.length ? finished : tests;
         drawChart(_testsForChart);
+        renderAlertasTendencia(finished);
     });
+}
+
+// --- Alerta de tendência (estatística pura, sem IA) ---
+function calcularAlertasTendencia(tests) {
+    const porModelo = {};
+    tests.forEach(t => {
+        if (!porModelo[t.modelo]) porModelo[t.modelo] = [];
+        porModelo[t.modelo].push(t);
+    });
+
+    const alertas = [];
+    Object.keys(porModelo).forEach(modelo => {
+        const lista = porModelo[modelo].slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+        if (lista.length < 5) return;
+
+        const ultimos = lista.slice(-3);
+        const anteriores = lista.slice(0, -3);
+        const mediaUltimos = ultimos.reduce((s, t) => s + (t.cycles || 0), 0) / ultimos.length;
+        const mediaAnteriores = anteriores.reduce((s, t) => s + (t.cycles || 0), 0) / anteriores.length;
+
+        if (mediaAnteriores > 0 && mediaUltimos < mediaAnteriores * 0.85) {
+            const queda = Math.round((1 - mediaUltimos / mediaAnteriores) * 100);
+            alertas.push(
+                `Os últimos 3 ensaios do modelo <strong>${modelo}</strong> tiveram média ${queda}% ` +
+                `menor que o histórico anterior (${mediaUltimos.toFixed(1)} vs ${mediaAnteriores.toFixed(1)} ciclos).`
+            );
+        }
+    });
+    return alertas;
+}
+
+function renderAlertasTendencia(tests) {
+    const box = document.getElementById('alertaTendencia');
+    if (!box) return;
+    const alertas = calcularAlertasTendencia(tests);
+    if (alertas.length === 0) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = alertas.map(a => `<div>⚠ ${a}</div>`).join('');
 }
 
 function updateStats(tests) {
@@ -357,6 +409,78 @@ function downloadReport(format) {
         .catch(() => alert('Nao foi possivel gerar o relatorio.'));
 }
 
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str == null ? '' : str;
+    return div.innerHTML;
+}
+
+function linkifyEnsaios(textoEscapado) {
+    return textoEscapado.replace(/Ensaio\s*#(\d+)/gi, (match, id) =>
+        `<a href="/history#ensaio-${id}" style="color: var(--amarelo); font-weight: 600; text-decoration: underline;">${match}</a>`
+    );
+}
+
+const DIAGNOSTICO_STATUS_INFO = {
+    normal: { label: 'Normal', color: 'var(--sucesso)', bg: 'rgba(39,174,96,0.15)', icone: '✓' },
+    atencao: { label: 'Atenção', color: 'var(--alerta)', bg: 'rgba(243,156,18,0.15)', icone: '⚠' },
+    critico: { label: 'Crítico', color: 'var(--erro)', bg: 'rgba(231,76,60,0.15)', icone: '✕' },
+};
+
+function renderDiagnostico(data) {
+    const resultado = document.getElementById('diagnosticoResultado');
+    const info = DIAGNOSTICO_STATUS_INFO[data.status] || DIAGNOSTICO_STATUS_INFO.normal;
+    const pontos = data.pontos_chave || [];
+    const pontosHtml = pontos.map(p =>
+        `<li style="margin-bottom: 0.4rem;">${linkifyEnsaios(escapeHtml(p))}</li>`
+    ).join('');
+    const dataFormatada = data.gerado_em
+        ? new Date(data.gerado_em.replace(' ', 'T')).toLocaleString('pt-BR')
+        : '';
+
+    resultado.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap;">
+            <span style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.85rem; border-radius: 20px; font-weight: 700; font-size: 0.85rem; background: ${info.bg}; color: ${info.color};">
+                ${info.icone} ${info.label}
+            </span>
+            ${dataFormatada ? `<span style="color: var(--texto-secundario); font-size: 0.8rem;">Gerado em ${dataFormatada}</span>` : ''}
+        </div>
+        <p style="margin-bottom: 1rem;">${linkifyEnsaios(escapeHtml(data.resumo || ''))}</p>
+        ${pontosHtml ? `<ul style="margin: 0 0 1rem 1.2rem; padding: 0;">${pontosHtml}</ul>` : ''}
+        ${data.recomendacao ? `<div style="padding: 0.75rem 1rem; background: rgba(238,186,43,0.1); border-radius: 6px;"><strong>Recomendação:</strong> ${linkifyEnsaios(escapeHtml(data.recomendacao))}</div>` : ''}
+    `;
+    resultado.classList.remove('hidden');
+}
+
+function carregarHistoricoDiagnosticos() {
+    const container = document.getElementById('diagnosticoHistoricoLista');
+    if (!container) return;
+
+    fetch('/api/diagnostico/historico')
+        .then(r => r.json())
+        .then(itens => {
+            if (!Array.isArray(itens) || itens.length === 0) {
+                container.innerHTML = '<p style="color: var(--texto-secundario); font-size: 0.9rem;">Nenhum diagnóstico gerado ainda.</p>';
+                return;
+            }
+            container.innerHTML = itens.map(item => {
+                const info = DIAGNOSTICO_STATUS_INFO[item.status] || DIAGNOSTICO_STATUS_INFO.normal;
+                const data = item.gerado_em
+                    ? new Date(item.gerado_em.replace(' ', 'T')).toLocaleString('pt-BR')
+                    : '-';
+                return `
+                <div style="padding: 0.6rem 0; border-bottom: 1px solid var(--borda);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
+                        <span style="font-weight: 700; color: ${info.color}; font-size: 0.78rem; text-transform: uppercase;">${info.icone} ${info.label}</span>
+                        <span style="color: var(--texto-secundario); font-size: 0.78rem;">${data}</span>
+                    </div>
+                    <p style="font-size: 0.88rem; color: var(--texto-primario); margin: 0;">${escapeHtml(item.resumo || '')}</p>
+                </div>`;
+            }).join('');
+        })
+        .catch(() => {});
+}
+
 function gerarDiagnostico() {
     const btn = document.getElementById('btnDiagnostico');
     const resultado = document.getElementById('diagnosticoResultado');
@@ -369,16 +493,19 @@ function gerarDiagnostico() {
     fetch('/api/diagnostico')
         .then(async r => {
             const data = await r.json().catch(() => ({}));
-            if (r.ok && data.diagnostico) {
-                resultado.textContent = data.diagnostico;
+            if (r.ok && data.resumo !== undefined) {
+                renderDiagnostico(data);
+                carregarHistoricoDiagnosticos();
             } else {
                 let msg = data.error || 'Erro ao gerar diagnóstico.';
                 if (data.install) msg += `\n\nNo terminal (na pasta do projeto):\n${data.install}`;
                 if (data.detail) msg += `\n\nDetalhe técnico: ${data.detail}`;
+                resultado.style.whiteSpace = 'pre-line';
                 resultado.textContent = msg;
             }
         })
         .catch(() => {
+            resultado.style.whiteSpace = 'pre-line';
             resultado.textContent = 'Não foi possível conectar ao servidor para gerar o diagnóstico.';
         })
         .finally(() => {
@@ -388,5 +515,6 @@ function gerarDiagnostico() {
 }
 
 loadData();
+carregarHistoricoDiagnosticos();
 </script>
 {% endblock %}

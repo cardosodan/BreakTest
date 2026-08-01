@@ -875,6 +875,15 @@ body {
     color: var(--texto-primario);
 }
 
+.alert-warning {
+    background: rgba(243, 156, 18, 0.12);
+    border: 1px solid var(--alerta);
+    color: var(--alerta);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+}
+
 /* Utilitários */
 .hidden { display: none !important; }
 .text-center { text-align: center; }

@@ -162,19 +162,53 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 
 ## 🤖 Diagnóstico com IA
 
-Na aba **Estatísticas**, o botão **"Gerar Diagnóstico"** envia o resumo
-estatístico (média, desvio padrão, variância, etc.), a média de ciclos por
-modelo e a lista de ensaios marcados como falha para um modelo de linguagem
-(Groq, `llama-3.3-70b-versatile`), que devolve um parágrafo técnico em
-português apontando: se o desempenho geral é consistente ou irregular, se
-algum modelo se destaca (pra melhor ou pra pior), possíveis causas das
-falhas registradas e uma recomendação prática para o time de qualidade.
-
 Requer uma chave da Groq (gratuita em [console.groq.com](https://console.groq.com))
 definida no `.env` como `GROQ_API_KEY` (ou `OPENAI_API_KEY`, nome já usado
-por `coding.py`). **Sem a chave configurada, o botão continua aparecendo,
-mas mostra uma mensagem de erro explicando o que falta** — o resto do site
-funciona normalmente.
+por `coding.py`). **Sem a chave configurada, os botões/seções abaixo
+continuam aparecendo, mas mostram uma mensagem de erro explicando o que
+falta** — o resto do site funciona normalmente.
+
+### Diagnóstico geral (aba Estatísticas)
+
+O botão **"Gerar Diagnóstico"** envia o resumo estatístico (média, desvio
+padrão, variância, etc.), a média de ciclos por modelo **e por lote**, e a
+lista de ensaios marcados como falha para o modelo `llama-3.3-70b-versatile`
+(Groq), que devolve uma resposta estruturada:
+
+- **Selo de status** — Normal / Atenção / Crítico, com cor e ícone próprios.
+- **Resumo** — 1-2 frases sobre o panorama geral.
+- **Pontos-chave** — 3 a 5 observações objetivas (cita o número do ensaio,
+  ex. "Ensaio #12", quando a observação é sobre um caso específico — esse
+  número vira um link que leva direto para aquele ensaio na aba Histórico).
+- **Recomendação** — uma ação prática sugerida para o time de qualidade.
+
+Cada diagnóstico gerado fica salvo (tabela `diagnosticos_gerais`) e aparece
+no **histórico de diagnósticos**, logo abaixo do botão — dá pra acompanhar
+como a avaliação evoluiu ao longo do tempo, sem precisar gerar de novo. O
+diagnóstico mais recente também é incluído automaticamente numa seção
+própria dos relatórios exportados (PDF, PNG e a aba "Diagnóstico IA" do
+Excel).
+
+### Comentário por ensaio (aba Histórico)
+
+Ao abrir os detalhes de um ensaio, o botão **"Gerar comentário com IA"**
+compara aquele ensaio especificamente com os demais do mesmo modelo (ex.
+"ficou acima da média dos demais ensaios do modelo X..."). O comentário é
+salvo no próprio ensaio (colunas `diagnostico_ia`/`diagnostico_gerado_em`)
+— reabrir os detalhes mostra o comentário já salvo, sem gastar uma nova
+chamada de IA; um botão **"Regenerar"** força uma nova análise se quiser.
+
+### Alertas sem IA (estatística pura, instantâneo)
+
+Dois recursos adicionais não usam IA — são calculados na hora, de graça,
+direto no navegador:
+
+- **Alerta de tendência** (topo da aba Estatísticas): avisa se os últimos 3
+  ensaios de um modelo tiveram média pelo menos 15% menor que o histórico
+  anterior desse mesmo modelo (com pelo menos 5 ensaios registrados).
+- **Badge por ensaio** (aba Histórico): cada ensaio mostra "Acima da média",
+  "Dentro do esperado" ou "Abaixo da média" comparado à média de ciclos do
+  mesmo modelo.
 
 ## 🛡️ Vantagens vs ESP32+Firebase
 

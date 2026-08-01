@@ -6,6 +6,12 @@ import datetime
 
 import os
 
+import json
+
+import re
+
+import textwrap
+
 from threading import Thread, Lock
 
 import time
@@ -266,6 +272,54 @@ def init_db():
 
     """)
 
+    c.execute("""
+
+        CREATE TABLE IF NOT EXISTS diagnosticos_gerais (
+
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            gerado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+            status TEXT,
+
+            resumo TEXT,
+
+            pontos_chave TEXT,
+
+            recomendacao TEXT,
+
+            total_ensaios INTEGER
+
+        )
+
+    """)
+
+    conn.commit()
+
+    conn.close()
+
+
+
+def _ensure_diagnostico_columns():
+
+    """Adiciona colunas de diagnostico por ensaio em bancos ja existentes (ALTER TABLE)."""
+
+    conn = sqlite3.connect(DATABASE)
+
+    c = conn.cursor()
+
+    c.execute("PRAGMA table_info(tests)")
+
+    colunas_existentes = {row[1] for row in c.fetchall()}
+
+    if 'diagnostico_ia' not in colunas_existentes:
+
+        c.execute("ALTER TABLE tests ADD COLUMN diagnostico_ia TEXT")
+
+    if 'diagnostico_gerado_em' not in colunas_existentes:
+
+        c.execute("ALTER TABLE tests ADD COLUMN diagnostico_gerado_em TIMESTAMP")
+
     conn.commit()
 
     conn.close()
@@ -275,6 +329,8 @@ def init_db():
 # servidores WSGI de produção (gunicorn etc.) que importam `app` direto, sem passar
 # pelo bloco "if __name__ == '__main__'".
 init_db()
+
+_ensure_diagnostico_columns()
 
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
@@ -291,6 +347,12 @@ def get_db():
     return conn
 
 
+
+def _wrap_texto(texto, largura):
+
+    """Quebra texto em linhas curtas pra caber nos textos desenhados no matplotlib."""
+
+    return textwrap.wrap(texto, width=largura) or ['']
 
 
 
@@ -438,9 +500,51 @@ def build_by_model_rows(tests):
 
 
 
+def build_by_lote_rows(tests):
+
+    lotes = {}
+
+    for t in tests:
+
+        chave = (t['modelo'], t['lote'])
+
+        if chave not in lotes:
+
+            lotes[chave] = []
+
+        lotes[chave].append(t['cycles'] or 0)
+
+    rows = []
+
+    for chave in sorted(lotes.keys()):
+
+        vals = lotes[chave]
+
+        rows.append([chave[0], chave[1], str(len(vals)), f'{sum(vals) / len(vals):.2f}'.replace('.', ',')])
+
+    return rows
+
+
+
+def _extrair_json_da_resposta(texto):
+
+    """A IA as vezes envolve o JSON em ```json ... ``` mesmo quando instruida a nao fazer isso."""
+
+    limpo = texto.strip()
+
+    if limpo.startswith('```'):
+
+        limpo = re.sub(r'^```[a-zA-Z]*\n?', '', limpo)
+
+        limpo = re.sub(r'```$', '', limpo).strip()
+
+    return json.loads(limpo)
+
+
+
 def gerar_diagnostico_ia(tests):
 
-    """Monta o contexto estatistico e pede um diagnostico tecnico a Groq."""
+    """Monta o contexto estatistico e pede um diagnostico estruturado a Groq."""
 
     stats = compute_descriptive_stats(tests)
 
@@ -450,12 +554,19 @@ def gerar_diagnostico_ia(tests):
 
     modelo_rows = build_by_model_rows(tests)
 
+    lote_rows = build_by_lote_rows(tests)
+
     falhas = [t for t in tests if t.get('status') == 'failed']
 
     linhas_modelo = '\n'.join(
         f"- {linha[0]}: {linha[1]} ensaio(s), media de {linha[2]} ciclos"
         for linha in modelo_rows
     ) or 'Sem dados suficientes por modelo.'
+
+    linhas_lote = '\n'.join(
+        f"- Modelo {linha[0]}, lote {linha[1]}: {linha[2]} ensaio(s), media de {linha[3]} ciclos"
+        for linha in lote_rows
+    ) or 'Sem dados suficientes por lote.'
 
     linhas_falhas = '\n'.join(
         f"- Ensaio #{t['id']} (modelo {t['modelo']}, lote {t['lote']}): "
@@ -476,6 +587,9 @@ def gerar_diagnostico_ia(tests):
 Media de ciclos por modelo:
 {linhas_modelo}
 
+Media de ciclos por lote (dentro de cada modelo):
+{linhas_lote}
+
 Ensaios marcados como falha:
 {linhas_falhas}
 """
@@ -494,15 +608,124 @@ Ensaios marcados como falha:
 
                     "Voce e um engenheiro de qualidade especialista em ensaios "
                     "destrutivos de contatores/contatoras eletricas de potencia. "
-                    "Analise os dados estatisticos fornecidos e escreva um "
-                    "diagnostico tecnico em portugues do Brasil, direto e objetivo "
-                    "(4 a 6 frases, sem usar Markdown), destacando: (1) se o "
-                    "desempenho geral parece consistente (baixa dispersao) ou "
-                    "irregular (alta dispersao), (2) se algum modelo se destaca "
-                    "(pra melhor ou pra pior) frente aos demais, (3) possiveis "
-                    "causas para as falhas registradas, se houver, e (4) uma "
-                    "recomendacao pratica pro time de qualidade. Nao invente "
+                    "Analise os dados estatisticos fornecidos e responda "
+                    "EXCLUSIVAMENTE com um objeto JSON valido (sem Markdown, sem "
+                    "texto antes ou depois), no formato exato:\n"
+                    '{"status": "normal" | "atencao" | "critico", '
+                    '"resumo": "1-2 frases resumindo o panorama geral, em '
+                    'portugues do Brasil", '
+                    '"pontos_chave": ["3 a 5 observacoes objetivas e curtas, '
+                    'cada uma como um item da lista - cite o numero do ensaio '
+                    '(ex: Ensaio #12) quando a observacao for sobre um ensaio '
+                    'especifico, e cite o lote quando a observacao for sobre um '
+                    'lote especifico"], '
+                    '"recomendacao": "1-2 frases com uma recomendacao pratica '
+                    'pro time de qualidade"}\n'
+                    'Use "status": "critico" se houver falhas cuja causa exija '
+                    'atencao imediata ou dispersao muito alta; "atencao" se '
+                    'houver algum sinal de irregularidade mas nada grave; '
+                    '"normal" se os dados parecerem consistentes. Nao invente '
                     "numeros que nao foram fornecidos no contexto."
+
+                ),
+
+            },
+
+            {
+
+                "role": "user",
+
+                "content": contexto,
+
+            },
+
+        ],
+
+        temperature=0.3,
+
+    )
+
+    texto = resposta.choices[0].message.content
+
+    try:
+
+        dados = _extrair_json_da_resposta(texto)
+
+        return {
+
+            'status': dados.get('status') or 'normal',
+
+            'resumo': dados.get('resumo') or '',
+
+            'pontos_chave': dados.get('pontos_chave') or [],
+
+            'recomendacao': dados.get('recomendacao') or '',
+
+        }
+
+    except Exception:
+
+        # Fallback: a IA nao seguiu o formato JSON pedido - mostra o texto puro mesmo assim.
+
+        return {
+
+            'status': 'normal',
+
+            'resumo': texto,
+
+            'pontos_chave': [],
+
+            'recomendacao': '',
+
+        }
+
+
+
+def gerar_comentario_teste_ia(test, tests_mesmo_modelo):
+
+    """Comentario curto comparando 1 ensaio especifico com os demais do mesmo modelo."""
+
+    outros = [t for t in tests_mesmo_modelo if t['id'] != test['id']]
+
+    ciclos_outros = [t['cycles'] or 0 for t in outros]
+
+    media_outros = (sum(ciclos_outros) / len(ciclos_outros)) if ciclos_outros else None
+
+    contexto = (
+        f"Ensaio #{test['id']} - modelo {test['modelo']}, lote {test['lote']}: "
+        f"{test['cycles'] or 0} ciclos, status {_status_label_pt(test.get('status'))}, "
+        f"motivo registrado: {test.get('error_message') or 'nao informado'}.\n"
+    )
+
+    if media_outros is not None:
+
+        contexto += (
+            f"Outros {len(outros)} ensaio(s) do mesmo modelo tiveram media de "
+            f"{media_outros:.2f} ciclos (valores: {ciclos_outros[:20]}).\n"
+        )
+
+    else:
+
+        contexto += "Nao ha outros ensaios do mesmo modelo para comparar.\n"
+
+    resposta = groq_client.chat.completions.create(
+
+        model="llama-3.3-70b-versatile",
+
+        messages=[
+
+            {
+
+                "role": "system",
+
+                "content": (
+
+                    "Voce e um engenheiro de qualidade. Escreva UM UNICO "
+                    "comentario curto (1 a 2 frases, portugues do Brasil, sem "
+                    "Markdown) comparando este ensaio especifico com os demais "
+                    "do mesmo modelo - diga se ficou acima, dentro do esperado "
+                    "ou abaixo da media, e uma possivel razao quando fizer "
+                    "sentido. Nao invente numeros que nao foram fornecidos."
 
                 ),
 
@@ -522,7 +745,7 @@ Ensaios marcados como falha:
 
     )
 
-    return resposta.choices[0].message.content
+    return resposta.choices[0].message.content.strip()
 
 
 
@@ -1050,6 +1273,82 @@ def delete_test(test_id):
 
 
 
+@app.route('/api/test/<int:test_id>/comentario')
+
+def get_comentario_teste(test_id):
+
+    if not IA_AVAILABLE:
+
+        return jsonify({
+
+            'error': 'Diagnostico com IA nao disponivel neste servidor.',
+
+            'install': 'pip install groq python-dotenv, e defina GROQ_API_KEY (ou OPENAI_API_KEY) no .env com uma chave da Groq.',
+
+            'detail': IA_IMPORT_ERROR or 'nao configurado',
+
+        }), 503
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM tests WHERE id=?", (test_id,))
+
+    row = c.fetchone()
+
+    if row is None:
+
+        conn.close()
+
+        return jsonify({'error': 'Ensaio nao encontrado.'}), 404
+
+    test = dict(row)
+
+    regenerar = request.args.get('regenerar') == '1'
+
+    if test.get('diagnostico_ia') and not regenerar:
+
+        conn.close()
+
+        return jsonify({'comentario': test['diagnostico_ia'], 'gerado_em': test['diagnostico_gerado_em'], 'cache': True})
+
+    c.execute(
+        "SELECT * FROM tests WHERE modelo=? AND status IN ('completed','stopped','failed')",
+        (test['modelo'],),
+    )
+
+    tests_mesmo_modelo = [dict(r) for r in c.fetchall()]
+
+    conn.close()
+
+    try:
+
+        comentario = gerar_comentario_teste_ia(test, tests_mesmo_modelo)
+
+    except Exception as e:
+
+        return jsonify({'error': 'Falha ao consultar o servico de IA.', 'detail': str(e)}), 502
+
+    gerado_em = datetime.datetime.now().isoformat(sep=' ', timespec='seconds')
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+        "UPDATE tests SET diagnostico_ia=?, diagnostico_gerado_em=? WHERE id=?",
+        (comentario, gerado_em, test_id),
+    )
+
+    conn.commit()
+
+    conn.close()
+
+    return jsonify({'comentario': comentario, 'gerado_em': gerado_em, 'cache': False})
+
+
+
 @app.route('/api/statistics')
 
 def get_statistics():
@@ -1104,13 +1403,76 @@ def get_diagnostico():
 
     try:
 
-        texto = gerar_diagnostico_ia(tests)
+        diagnostico = gerar_diagnostico_ia(tests)
 
     except Exception as e:
 
         return jsonify({'error': 'Falha ao consultar o servico de IA.', 'detail': str(e)}), 502
 
-    return jsonify({'diagnostico': texto})
+    if not diagnostico:
+
+        return jsonify({'error': 'Sem dados suficientes para gerar um diagnostico.'}), 400
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute(
+        "INSERT INTO diagnosticos_gerais (status, resumo, pontos_chave, recomendacao, total_ensaios) VALUES (?, ?, ?, ?, ?)",
+        (
+            diagnostico['status'],
+            diagnostico['resumo'],
+            json.dumps(diagnostico['pontos_chave'], ensure_ascii=False),
+            diagnostico['recomendacao'],
+            len(tests),
+        ),
+    )
+
+    conn.commit()
+
+    novo_id = c.lastrowid
+
+    c.execute("SELECT gerado_em FROM diagnosticos_gerais WHERE id=?", (novo_id,))
+
+    gerado_em = c.fetchone()['gerado_em']
+
+    conn.close()
+
+    diagnostico['gerado_em'] = gerado_em
+
+    return jsonify(diagnostico)
+
+
+
+@app.route('/api/diagnostico/historico')
+
+def get_diagnostico_historico():
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM diagnosticos_gerais ORDER BY gerado_em DESC LIMIT 20")
+
+    itens = []
+
+    for row in c.fetchall():
+
+        item = dict(row)
+
+        try:
+
+            item['pontos_chave'] = json.loads(item['pontos_chave'] or '[]')
+
+        except Exception:
+
+            item['pontos_chave'] = []
+
+        itens.append(item)
+
+    conn.close()
+
+    return jsonify(itens)
 
 
 
@@ -1184,6 +1546,40 @@ def generate_report(format):
 
         return generate_png(tests, timestamp)
 
+
+
+def obter_ultimo_diagnostico_geral():
+
+    """Ultimo diagnostico de IA salvo (gerado pela aba Estatisticas) - usado nos relatorios."""
+
+    conn = get_db()
+
+    c = conn.cursor()
+
+    c.execute("SELECT * FROM diagnosticos_gerais ORDER BY gerado_em DESC LIMIT 1")
+
+    row = c.fetchone()
+
+    conn.close()
+
+    if not row:
+
+        return None
+
+    item = dict(row)
+
+    try:
+
+        item['pontos_chave'] = json.loads(item['pontos_chave'] or '[]')
+
+    except Exception:
+
+        item['pontos_chave'] = []
+
+    return item
+
+
+_STATUS_LABEL_DIAGNOSTICO = {'normal': 'Normal', 'atencao': 'Atenção', 'critico': 'Crítico'}
 
 
 def generate_xlsx(tests, timestamp):
@@ -1288,6 +1684,53 @@ def generate_xlsx(tests, timestamp):
 
         ws_tests.column_dimensions[get_column_letter(i)].width = w
 
+    diagnostico = obter_ultimo_diagnostico_geral()
+
+    ws_ia = wb.create_sheet('Diagnóstico IA')
+
+    ws_ia.column_dimensions['A'].width = 100
+
+    if diagnostico:
+
+        ws_ia.append([f"Diagnóstico gerado em {_format_dt(diagnostico['gerado_em'])} "
+                       f"- Status: {_STATUS_LABEL_DIAGNOSTICO.get(diagnostico['status'], diagnostico['status'])}"])
+
+        ws_ia['A1'].font = Font(bold=True, size=12, color='104378')
+
+        ws_ia.append([diagnostico['resumo']])
+
+        ws_ia.append([])
+
+        if diagnostico['pontos_chave']:
+
+            ws_ia.append(['Pontos-chave:'])
+
+            ws_ia[ws_ia.max_row][0].font = Font(bold=True)
+
+            for ponto in diagnostico['pontos_chave']:
+
+                ws_ia.append([f"- {ponto}"])
+
+            ws_ia.append([])
+
+        if diagnostico['recomendacao']:
+
+            ws_ia.append(['Recomendação:'])
+
+            ws_ia[ws_ia.max_row][0].font = Font(bold=True)
+
+            ws_ia.append([diagnostico['recomendacao']])
+
+    else:
+
+        ws_ia.append(['Nenhum diagnóstico gerado ainda. Acesse a aba Estatísticas no site e clique em "Gerar Diagnóstico".'])
+
+    for row in ws_ia.iter_rows():
+
+        for cell in row:
+
+            cell.alignment = cell.alignment.copy(wrap_text=True, vertical='top')
+
     wb.save(filepath)
 
     return send_file(filepath, as_attachment=True, download_name=f'relatorio_{timestamp}.xlsx')
@@ -1387,6 +1830,22 @@ def generate_pdf(tests, timestamp):
         textColor=colors.HexColor('#888888'),
 
         spaceBefore=2,
+
+    )
+
+    diag_style = ParagraphStyle(
+
+        'DiagBody',
+
+        parent=styles['Normal'],
+
+        fontSize=9.5,
+
+        leading=13,
+
+        textColor=colors.HexColor('#2a2d34'),
+
+        spaceAfter=4,
 
     )
 
@@ -1580,6 +2039,46 @@ def generate_pdf(tests, timestamp):
 
 
 
+    diagnostico = obter_ultimo_diagnostico_geral()
+
+    elements.append(Paragraph('Diagnóstico Automático (IA)', h2))
+
+    if diagnostico:
+
+        status_label = _STATUS_LABEL_DIAGNOSTICO.get(diagnostico['status'], diagnostico['status'])
+
+        elements.append(Paragraph(
+
+            f"Status: <b>{status_label}</b> — gerado em {_format_dt(diagnostico['gerado_em'])}",
+
+            diag_style,
+
+        ))
+
+        elements.append(Paragraph(diagnostico['resumo'], diag_style))
+
+        for ponto in diagnostico['pontos_chave']:
+
+            elements.append(Paragraph(f"• {ponto}", diag_style))
+
+        if diagnostico['recomendacao']:
+
+            elements.append(Paragraph(f"<b>Recomendação:</b> {diagnostico['recomendacao']}", diag_style))
+
+    else:
+
+        elements.append(Paragraph(
+
+            'Nenhum diagnóstico gerado ainda. Acesse a aba Estatísticas no site e clique em "Gerar Diagnóstico".',
+
+            diag_style,
+
+        ))
+
+    elements.append(Spacer(1, 16))
+
+
+
     chart_tmp = os.path.join(REPORTS_DIR, f'_chart_{timestamp}.png')
 
     fig_ch = _build_matplotlib_charts_figure(tests)
@@ -1744,7 +2243,7 @@ def generate_png(tests, timestamp):
 
     table_rows = min(n, 45)
 
-    fig_h = 15.2 + table_rows * 0.22
+    fig_h = 17.0 + table_rows * 0.22
 
     fig_h = min(fig_h, 54)
 
@@ -1752,11 +2251,11 @@ def generate_png(tests, timestamp):
 
 
 
-    hr = [0.32, 0.58, 0.62, 0.62, 0.52, min(0.35 + table_rows * 0.045, 14)]
+    hr = [0.32, 0.58, 0.55, 0.62, 0.62, 0.52, min(0.35 + table_rows * 0.045, 14)]
 
     gs = fig.add_gridspec(
 
-        6,
+        7,
 
         1,
 
@@ -1944,9 +2443,121 @@ def generate_png(tests, timestamp):
 
 
 
-    ax_c1 = fig.add_subplot(gs[2, 0])
+    ax_diag = fig.add_subplot(gs[2, 0])
 
-    ax_c2 = fig.add_subplot(gs[3, 0])
+    ax_diag.axis('off')
+
+    diagnostico = obter_ultimo_diagnostico_geral()
+
+    ax_diag.text(
+
+        0.05,
+
+        0.98,
+
+        'Diagnóstico Automático (IA)',
+
+        fontsize=11,
+
+        fontweight='bold',
+
+        color='#104378',
+
+        transform=ax_diag.transAxes,
+
+        va='top',
+
+    )
+
+    if diagnostico:
+
+        status_label = _STATUS_LABEL_DIAGNOSTICO.get(diagnostico['status'], diagnostico['status'])
+
+        cor_status = {'normal': '#1e8f4a', 'atencao': '#d68910', 'critico': '#c0392b'}.get(diagnostico['status'], '#104378')
+
+        linhas = [f"Status: {status_label}  (gerado em {_format_dt(diagnostico['gerado_em'])})", '']
+
+        linhas += _wrap_texto(diagnostico['resumo'], 118)
+
+        for ponto in diagnostico['pontos_chave']:
+
+            linhas += _wrap_texto(f"• {ponto}", 118)
+
+        if diagnostico['recomendacao']:
+
+            linhas.append('')
+
+            linhas += _wrap_texto(f"Recomendação: {diagnostico['recomendacao']}", 118)
+
+        ax_diag.text(
+
+            0.05,
+
+            0.80,
+
+            '\n'.join(linhas[:12]),
+
+            fontsize=8.5,
+
+            color='#2a2d34',
+
+            transform=ax_diag.transAxes,
+
+            va='top',
+
+            linespacing=1.5,
+
+        )
+
+        ax_diag.text(
+
+            0.962,
+
+            0.90,
+
+            status_label,
+
+            fontsize=9,
+
+            fontweight='bold',
+
+            color='white',
+
+            transform=ax_diag.transAxes,
+
+            va='center',
+
+            ha='right',
+
+            bbox=dict(boxstyle='round,pad=0.35', facecolor=cor_status, edgecolor='none'),
+
+        )
+
+    else:
+
+        ax_diag.text(
+
+            0.05,
+
+            0.80,
+
+            'Nenhum diagnóstico gerado ainda. Acesse a aba Estatísticas no site e clique em "Gerar Diagnóstico".',
+
+            fontsize=9,
+
+            color='#666666',
+
+            transform=ax_diag.transAxes,
+
+            va='top',
+
+        )
+
+
+
+    ax_c1 = fig.add_subplot(gs[3, 0])
+
+    ax_c2 = fig.add_subplot(gs[4, 0])
 
     test_ids = [f"T{t['id']}" for t in tests]
 
@@ -2008,7 +2619,7 @@ def generate_png(tests, timestamp):
 
 
 
-    ax_hist = fig.add_subplot(gs[4, 0])
+    ax_hist = fig.add_subplot(gs[5, 0])
 
     ax_hist.set_facecolor('#f8f9fa')
 
@@ -2038,7 +2649,7 @@ def generate_png(tests, timestamp):
 
 
 
-    ax_tab = fig.add_subplot(gs[5, 0])
+    ax_tab = fig.add_subplot(gs[6, 0])
 
     ax_tab.axis('off')
 

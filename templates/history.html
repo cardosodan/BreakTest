@@ -142,7 +142,87 @@ function loadHistory() {
 
         renderHistory(tests);
 
+        setTimeout(aplicarDeepLinkEnsaio, 100);
+
     });
+
+}
+
+
+
+function escapeHtml(str) {
+
+    const div = document.createElement('div');
+
+    div.textContent = str == null ? '' : str;
+
+    return div.innerHTML;
+
+}
+
+
+
+function calcularMediaPorModelo(tests) {
+
+    const porModelo = {};
+
+    tests.forEach(t => {
+
+        if (!['completed', 'stopped', 'failed'].includes(t.status)) return;
+
+        if (!porModelo[t.modelo]) porModelo[t.modelo] = [];
+
+        porModelo[t.modelo].push(t.cycles || 0);
+
+    });
+
+    const medias = {};
+
+    Object.keys(porModelo).forEach(m => {
+
+        const vals = porModelo[m];
+
+        medias[m] = vals.reduce((a, b) => a + b, 0) / vals.length;
+
+    });
+
+    return medias;
+
+}
+
+
+
+function badgeDesempenho(t, mediaModelo) {
+
+    if (!['completed', 'stopped', 'failed'].includes(t.status) || !mediaModelo) return '';
+
+    const razao = (t.cycles || 0) / mediaModelo;
+
+    if (razao >= 1.15) return '<span class="badge badge-success" style="vertical-align: middle;">Acima da média</span>';
+
+    if (razao <= 0.85) return '<span class="badge badge-danger" style="vertical-align: middle;">Abaixo da média</span>';
+
+    return '<span class="badge badge-info" style="vertical-align: middle;">Dentro do esperado</span>';
+
+}
+
+
+
+function aplicarDeepLinkEnsaio() {
+
+    if (!location.hash.startsWith('#ensaio-')) return;
+
+    const el = document.getElementById(location.hash.slice(1));
+
+    if (!el) return;
+
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    el.style.transition = 'box-shadow 0.3s ease';
+
+    el.style.boxShadow = '0 0 0 3px var(--amarelo)';
+
+    setTimeout(() => { el.style.boxShadow = ''; }, 2500);
 
 }
 
@@ -164,6 +244,8 @@ function renderHistory(tests) {
 
 
 
+    const mediasPorModelo = calcularMediaPorModelo(tests);
+
     container.innerHTML = tests.map(t => {
 
         const date = new Date(t.created_at).toLocaleString('pt-BR');
@@ -184,13 +266,13 @@ function renderHistory(tests) {
 
         return `
 
-            <div class="history-card">
+            <div class="history-card" id="ensaio-${t.id}">
 
                 <div class="history-info">
 
                     <div style="color: var(--texto-secundario); font-size: 0.875rem; margin-bottom: 0.25rem;">${date}</div>
 
-                    <h4 style="color: var(--amarelo); font-size: 1.5rem; margin-bottom: 0.25rem;">${t.cycles || 0} ciclos</h4>
+                    <h4 style="color: var(--amarelo); font-size: 1.5rem; margin-bottom: 0.25rem;">${t.cycles || 0} ciclos ${badgeDesempenho(t, mediasPorModelo[t.modelo])}</h4>
 
                     <p style="color: var(--texto-secundario); font-size: 0.875rem;">
 
@@ -340,6 +422,16 @@ function viewTest(id) {
 
             </div>
 
+
+
+            <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
+
+                <label style="display: block; color: var(--texto-secundario); font-size: 0.75rem; margin-bottom: 0.5rem;">Comentário da IA</label>
+
+                <div id="comentarioIaArea"></div>
+
+            </div>
+
         </div>
 
     `;
@@ -347,6 +439,84 @@ function viewTest(id) {
 
 
     document.getElementById('viewModal').classList.add('active');
+
+    renderComentarioIa(test);
+
+}
+
+
+
+function renderComentarioIa(test) {
+
+    const area = document.getElementById('comentarioIaArea');
+
+    if (!area) return;
+
+    if (test.diagnostico_ia) {
+
+        area.innerHTML = `
+
+            <p style="color: var(--texto-primario); font-size: 0.9rem; margin-bottom: 0.5rem;">${escapeHtml(test.diagnostico_ia)}</p>
+
+            <button class="btn btn-sm btn-secondary" onclick="gerarComentarioTeste(${test.id}, true)">Regenerar</button>
+
+        `;
+
+    } else {
+
+        area.innerHTML = `<button class="btn btn-sm btn-primary" onclick="gerarComentarioTeste(${test.id}, false)">Gerar comentário com IA</button>`;
+
+    }
+
+}
+
+
+
+function gerarComentarioTeste(id, regenerar) {
+
+    const area = document.getElementById('comentarioIaArea');
+
+    if (!area) return;
+
+    area.innerHTML = '<p style="color: var(--texto-secundario); font-size: 0.9rem;">Consultando IA...</p>';
+
+    fetch(`/api/test/${id}/comentario${regenerar ? '?regenerar=1' : ''}`)
+
+        .then(async r => {
+
+            const data = await r.json().catch(() => ({}));
+
+            if (r.ok && data.comentario) {
+
+                const t = allTests.find(x => x.id === id);
+
+                if (t) t.diagnostico_ia = data.comentario;
+
+                area.innerHTML = `
+
+                    <p style="color: var(--texto-primario); font-size: 0.9rem; margin-bottom: 0.5rem;">${escapeHtml(data.comentario)}</p>
+
+                    <button class="btn btn-sm btn-secondary" onclick="gerarComentarioTeste(${id}, true)">Regenerar</button>
+
+                `;
+
+            } else {
+
+                let msg = data.error || 'Erro ao gerar comentário.';
+
+                if (data.install) msg += ` (${data.install})`;
+
+                area.innerHTML = `<p style="color: var(--erro); font-size: 0.85rem;">${escapeHtml(msg)}</p>`;
+
+            }
+
+        })
+
+        .catch(() => {
+
+            area.innerHTML = '<p style="color: var(--erro); font-size: 0.85rem;">Não foi possível conectar ao servidor.</p>';
+
+        });
 
 }
 
