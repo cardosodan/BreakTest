@@ -142,7 +142,7 @@ Isso garante que só conta quando a contatora realmente completa uma operação.
 
 ### Tabela `tests`
 - `id`: Identificador único
-- `modelo`: Modelo/marca da contatora
+- `modelo`: Modelo da contatora
 - `lote`: Número do lote
 - `cycles`: Ciclos realizados
 - `status`: pending/running/completed/stopped/failed
@@ -240,12 +240,13 @@ entre si, à parte do histórico geral:
 - **Excluir um experimento** não apaga os ensaios — eles só deixam de
   pertencer a ele e voltam a aparecer normalmente no histórico geral.
 
-### Marca da Contatora
+### Modelo da Contatora
 
-O campo antes era texto livre; agora é uma lista com as marcas mais
-conhecidas do mercado (Siemens, Schneider Electric, ABB, WEG, Eaton,
-Legrand, Chint, Mitsubishi Electric) + opção **"Outro (especificar)"**, que
-libera um campo de texto pra digitar qualquer outra marca/modelo.
+O campo antes era texto livre; agora é uma lista com modelos reais de
+contatores de fabricantes conhecidos do mercado (`3RT2015-1BB41`, `LC1D09`,
+`AF09-30-10`, `CWM9`, `DILM9-10`, `CTX3 22`, `NC1-09`, `S-N10`) + opção
+**"Outro (especificar)"**, que libera um campo de texto pra digitar
+qualquer outro modelo.
 
 ## 🛡️ Vantagens vs ESP32+Firebase
 
